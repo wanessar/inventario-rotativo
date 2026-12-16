@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inventário Rotativo · Mobit</title>
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<!-- LOGIN (só aparece quando o banco online está configurado) -->
+<div id="login" class="login hidden">
+  <form id="loginForm" class="login-card" autocomplete="on">
+    <img src="assets/coruja.png" alt="" class="login-owl">
+    <img src="assets/logo.png" alt="Mobit" class="login-logo">
+    <h1>Inventário Rotativo</h1>
+    <label>E-mail<input type="email" id="loginEmail" required autocomplete="username"></label>
+    <label>Senha<input type="password" id="loginPass" required autocomplete="current-password"></label>
+    <div id="loginErr" class="err"></div>
+    <button class="btn primary block" type="submit">Entrar</button>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header class="top">
+    <div class="top-in">
+      <img src="assets/logo.png" alt="Mobit" class="logo">
+      <div class="top-title">
+        <strong>Inventário Rotativo</strong>
+        <span id="saldoInfo">Saldo Protheus: —</span>
+      </div>
+      <div class="top-right">
+        <span id="modeChip" class="chip"></span>
+        <span id="userBox" class="user hidden"><span id="userEmail"></span> · <a href="#" id="logout">sair</a></span>
+        <button class="btn ghost icon" id="btnSettings" title="Configurações e importação">⚙ <span class="lbl">Configurações</span></button>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="dash" role="tab">Dashboard</button>
+      <button class="tab" data-tab="list" role="tab">Contagens <span class="count" id="cntList">0</span></button>
+      <button class="tab" data-tab="add" role="tab">Lançar contagem</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ================= 1. DASHBOARD ================= -->
+    <section id="view-dash" class="view">
+      <div class="bar">
+        <h2>Dashboard de conferência</h2>
+        <div class="filters">
+          <label>Período <select id="dPeriodo"></select></label>
+          <label>Armazém <select id="dArm"></select></label>
+        </div>
+      </div>
+      <div id="dashBody"></div>
+    </section>
+
+    <!-- ================= 2. CONTAGENS ================= -->
+    <section id="view-list" class="view hidden">
+      <div class="bar">
+        <h2>Contagens listadas</h2>
+        <div class="filters">
+          <input type="search" id="fBusca" placeholder="Buscar código ou descrição…">
+          <select id="fArm"></select>
+          <select id="fConf"></select>
+          <select id="fStatus">
+            <option value="">Status saldo</option><option>CORRETO</option><option>FALTANDO</option><option>SOBRANDO</option>
+          </select>
+          <select id="fSit">
+            <option value="">Situação</option><option value="ABERTA">Em conferência</option><option value="CONFERIDA">Conferida 🔒</option>
+          </select>
+          <input type="month" id="fMes" title="Mês da contagem">
+          <button class="btn" id="btnExport">⬇ Exportar Excel</button>
+        </div>
+      </div>
+      <div class="sumline" id="listSum"></div>
+      <div class="tablewrap">
+        <table class="grid" id="tbl">
+          <thead><tr>
+            <th></th><th>Código</th><th>Descrição</th><th>Data</th><th>Conferente</th><th>Arm.</th>
+            <th class="n">1ª</th><th class="n">2ª</th><th class="n">3ª</th><th class="n">Considerada</th>
+            <th class="n" title="Saldo congelado no momento da contagem">Saldo (congelado)</th><th class="n">Diferença</th>
+            <th>Status</th><th class="n" title="Saldo atual na planilha do Protheus">Saldo Protheus hoje</th><th>Justificativa</th><th></th>
+          </tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div id="listEmpty" class="empty hidden"><img src="assets/coruja.png" alt=""><p>Nenhuma contagem encontrada com esses filtros.</p></div>
+      </div>
+      <div class="more"><button class="btn hidden" id="btnMore">Mostrar mais</button></div>
+    </section>
+
+    <!-- ================= 3. LANÇAR ================= -->
+    <section id="view-add" class="view hidden">
+      <div class="bar"><h2>Lançar contagem</h2></div>
+      <div class="add-grid">
+        <form id="addForm" class="card" autocomplete="off">
+          <div class="row2">
+            <label>Conferente<select id="aConf" required></select></label>
+            <label>Data da contagem<input type="date" id="aData" required></label>
+          </div>
+
+          <label class="acwrap">Código ou descrição do item
+            <input type="text" id="aBusca" placeholder="Digite ou bipe o código…" inputmode="search" autocomplete="off">
+            <ul id="aSug" class="sug hidden"></ul>
+          </label>
+
+          <div id="aItem" class="itembox hidden"></div>
+
+          <div class="row2">
+            <label>Armazém<select id="aArm" required></select></label>
+            <label><span id="aQtdLbl">1ª contagem · Quantidade</span>
+              <input type="number" id="aQtd" step="any" min="0" inputmode="decimal" required></label>
+          </div>
+
+          <label>Justificativa <small>(opcional)</small>
+            <input type="text" id="aJust" placeholder="Ex.: material em trânsito, lançamento pendente…"></label>
+
+          <div class="row-actions">
+            <label class="switch"><input type="checkbox" id="aCega" checked><span></span> Contagem cega <small>(esconde o saldo até gravar)</small></label>
+            <button class="btn primary big" type="submit">Registrar contagem</button>
+          </div>
+          <div id="aMsg" class="msg hidden"></div>
+        </form>
+
+        <aside class="card">
+          <h3>Últimos lançamentos desta sessão</h3>
+          <ul id="recent" class="recent"></ul>
+          <div id="recentEmpty" class="muted">Nada lançado ainda.</div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ================= CONFIGURAÇÕES ================= -->
+<dialog id="dlgSet">
+  <div class="dlg-head"><h3>Configurações</h3><button class="btn ghost icon" data-close>✕</button></div>
+  <div class="dlg-body">
+
+    <section>
+      <h4>1 · Atualizar saldo (Consulta Saldo Estoque do Protheus)</h4>
+      <p class="muted">Envie a planilha <b>Consulta_Saldo_Estoque.xlsx</b> (aba “Dados”). O saldo atual é substituído; <b>contagens já gravadas mantêm o saldo congelado</b> e não são alteradas.</p>
+      <input type="file" id="fileSaldo" accept=".xlsx,.xls,.csv">
+      <div id="impSaldoMsg" class="msg hidden"></div>
+    </section>
+
+    <section>
+      <h4>2 · Escopo do inventário</h4>
+      <div class="row2">
+        <label>Filiais <small>(separe por vírgula; vazio = todas)</small><input id="cFiliais" placeholder="07, 15"></label>
+        <label>Armazéns <small>(vazio = todos)</small><input id="cArms" placeholder="01, 14, 30, 32, 80, 84, 89"></label>
+      </div>
+      <p class="muted">Vale para as próximas importações de saldo.</p>
+    </section>
+
+    <section>
+      <h4>3 · Conferentes</h4>
+      <label>Um por linha<textarea id="cConf" rows="5"></textarea></label>
+    </section>
+
+    <section>
+      <h4>4 · Trazer contagens da planilha antiga</h4>
+      <p class="muted">Envie a planilha de inventário (ex.: <i>INVENTÁRIO ROTATIVO - OUTUBRO</i>). As linhas entram como <b>conferidas e congeladas</b>, com o “Quantidade Sistema” que já está nela. Linhas com armazém “SELECIONE ►” são puladas.</p>
+      <input type="file" id="fileHist" accept=".xlsx,.xls">
+      <div id="impHistMsg" class="msg hidden"></div>
+    </section>
+
+    <section class="danger">
+      <h4>Zona de risco</h4>
+      <button class="btn danger" id="btnWipe">Apagar todas as contagens</button>
+    </section>
+  </div>
+  <div class="dlg-foot"><button class="btn primary" id="btnSaveSet">Salvar configurações</button></div>
+</dialog>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="config.js"></script>
+<script src="assets/vendor/xlsx.full.min.js"></script>
+<script src="assets/vendor/supabase.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

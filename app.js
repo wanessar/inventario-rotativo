@@ -1,0 +1,605 @@
+/* =====================================================================
+   Inventário Rotativo · Mobit
+   Site estático (GitHub Pages) + Supabase (opcional, p/ compartilhar)
+   ===================================================================== */
+(() => {
+'use strict';
+
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nfN = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
+const nf0 = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
+const nfBRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const nfBRL0 = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
+const nfBRLc = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
+const pct = v => (isFinite(v) ? (v * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) : '0') + '%';
+const round = (v, d = 6) => Math.round(v * 10 ** d) / 10 ** d;
+const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const fmtDate = iso => iso ? iso.slice(0, 10).split('-').reverse().join('/') : '';
+const fmtDT = iso => { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
+const monthLabel = ym => { const [y, m] = ym.split('-'); return ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][+m - 1] + '/' + y; };
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const chunks = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
+const normArm = v => { const s = String(v ?? '').trim().toUpperCase(); return /^\d+$/.test(s) && s.length < 2 ? s.padStart(2, '0') : s; };
+const DEFAULT_CFG = {
+  conferentes: ['ALLAN', 'CLEUDIANO', 'DAVI', 'LEOPOLDO', 'LUCAS', 'RAFAEL', 'WANESSA'],
+  filiais: ['07', '15'],
+  armazens: ['01', '14', '30', '32', '80', '84', '89'],
+  saldoAtualizadoEm: null, saldoArquivo: ''
+};
+
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), 3200); }
+function setMsg(el, text, kind = 'info', html = false) { el.className = 'msg ' + kind; el[html ? 'innerHTML' : 'textContent'] = text; }
+
+/* ---------- camada de dados ---------- */
+const CFG = window.APP_CONFIG || {};
+const ONLINE = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase);
+let sb = null;
+const CONT_FIELDS = ['id', 'key', 'filial', 'cod', 'descricao', 'armazem', 'data', 'conferente', 'c1', 'c2', 'c3', 'saldo_snap', 'custo', 'status', 'justificativa', 'rodada', 'criado_por', 'criado_em', 'conferido_em'];
+const pickC = c => Object.fromEntries(CONT_FIELDS.map(k => [k, c[k] === undefined ? null : c[k]]));
+
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Sem espaço no navegador para salvar localmente.'); } };
+
+const Local = {
+  async load() { return { saldo: lsGet('inv_saldo', []), contagens: lsGet('inv_contagens', []), config: lsGet('inv_config', null) }; },
+  async loadContagens() { return lsGet('inv_contagens', []); },
+  async replaceSaldo(rows) { lsSet('inv_saldo', rows); },
+  async saveContagens(list) {
+    const all = lsGet('inv_contagens', []); const m = new Map(all.map(c => [c.id, c]));
+    list.forEach(c => m.set(c.id, pickC(c))); lsSet('inv_contagens', [...m.values()]);
+  },
+  async deleteContagem(id) { lsSet('inv_contagens', lsGet('inv_contagens', []).filter(c => c.id !== id)); },
+  async wipeContagens() { lsSet('inv_contagens', []); },
+  async saveConfig(cfg) { lsSet('inv_config', cfg); }
+};
+
+async function fetchAll(table, order) {
+  let from = 0; const out = [];
+  for (;;) {
+    const { data, error } = await sb.from(table).select('*').order(order).range(from, from + 999);
+    if (error) throw error;
+    out.push(...data); if (data.length < 1000) break; from += 1000;
+  }
+  return out;
+}
+const must = r => { if (r.error) throw r.error; return r; };
+const Remote = {
+  async load() {
+    const [saldo, contagens, cfg] = await Promise.all([fetchAll('saldo', 'key'), fetchAll('contagens', 'id'), sb.from('config').select('v').eq('k', 'app').maybeSingle()]);
+    return { saldo, contagens, config: cfg.data ? cfg.data.v : null };
+  },
+  async loadContagens() { return fetchAll('contagens', 'id'); },
+  async replaceSaldo(rows) {
+    const now = new Date().toISOString();
+    for (const part of chunks(rows, 500)) must(await sb.from('saldo').upsert(part.map(r => ({ ...r, atualizado_em: now })), { onConflict: 'key' }));
+    const keep = new Set(rows.map(r => r.key));
+    const old = (await fetchAll('saldo', 'key')).map(r => r.key).filter(k => !keep.has(k));
+    for (const part of chunks(old, 150)) must(await sb.from('saldo').delete().in('key', part));
+  },
+  async saveContagens(list) { for (const part of chunks(list.map(pickC), 500)) must(await sb.from('contagens').upsert(part, { onConflict: 'id' })); },
+  async deleteContagem(id) { must(await sb.from('contagens').delete().eq('id', id)); },
+  async wipeContagens() { must(await sb.from('contagens').delete().not('id', 'is', null)); },
+  async saveConfig(cfg) { must(await sb.from('config').upsert({ k: 'app', v: cfg }, { onConflict: 'k' })); }
+};
+const DB = ONLINE ? Remote : Local;
+
+/* ---------- estado ---------- */
+const S = {
+  saldo: [], saldoByKey: new Map(), byCod: new Map(), codList: [], abc: new Map(),
+  contagens: [], latest: new Map(), config: { ...DEFAULT_CFG }, user: null, recent: [], listLimit: 200
+};
+
+/* ---------- regras de negócio ---------- */
+function considered(c) { for (const k of ['c3', 'c2', 'c1']) { const v = num(c[k]); if (v !== null) return v; } return null; }
+function diffOf(c) { const q = considered(c); return q === null ? null : round(q - Number(c.saldo_snap || 0)); }
+function statusOf(c) { const d = diffOf(c); return d === null ? '' : d === 0 ? 'CORRETO' : d < 0 ? 'FALTANDO' : 'SOBRANDO'; }
+function nextN(c) { if (num(c.c1) === null) return 1; if (num(c.c2) === null) return 2; if (num(c.c3) === null) return 3; return 0; }
+function latestMap(list) {
+  const m = new Map();
+  for (const c of list) { const p = m.get(c.key); if (!p || c.rodada > p.rodada || (c.rodada === p.rodada && (c.criado_em || '') > (p.criado_em || ''))) m.set(c.key, c); }
+  return m;
+}
+function reindex() {
+  S.saldoByKey = new Map(S.saldo.map(r => [r.key, r]));
+  const bc = new Map();
+  S.saldo.forEach(r => { if (!bc.has(r.cod)) bc.set(r.cod, []); bc.get(r.cod).push(r); });
+  S.byCod = bc;
+  S.codList = [...bc.entries()].map(([cod, rows]) => ({ cod, desc: rows[0].descricao || '', n: norm(cod + ' ' + (rows[0].descricao || '')) })).sort((a, b) => a.cod.localeCompare(b.cod));
+  // Curva ABC pelo valor em estoque (80% / 95%)
+  const tot = S.saldo.reduce((s, r) => s + Math.max(0, r.valor), 0); let acc = 0; S.abc = new Map();
+  [...S.saldo].sort((a, b) => b.valor - a.valor).forEach(r => { acc += Math.max(0, r.valor); const p = tot ? acc / tot : 1; S.abc.set(r.key, r.valor <= 0 ? 'C' : p <= 0.8 ? 'A' : p <= 0.95 ? 'B' : 'C'); });
+  S.latest = latestMap(S.contagens);
+}
+
+/* ---------- carga ---------- */
+async function loadAll() {
+  const d = await DB.load();
+  S.saldo = d.saldo.map(r => ({ ...r, qtd: Number(r.qtd), valor: Number(r.valor), custo: Number(r.custo) }));
+  S.contagens = d.contagens.map(c => ({ ...c, c1: num(c.c1), c2: num(c.c2), c3: num(c.c3), saldo_snap: Number(c.saldo_snap), custo: Number(c.custo), rodada: Number(c.rodada) || 1, data: String(c.data).slice(0, 10) }));
+  S.config = { ...DEFAULT_CFG, ...(d.config || {}) };
+  reindex(); renderAll();
+}
+async function reloadContagens() {
+  try {
+    S.contagens = (await DB.loadContagens()).map(c => ({ ...c, c1: num(c.c1), c2: num(c.c2), c3: num(c.c3), saldo_snap: Number(c.saldo_snap), custo: Number(c.custo), rodada: Number(c.rodada) || 1, data: String(c.data).slice(0, 10) }));
+    S.latest = latestMap(S.contagens); renderAll(false);
+  } catch (e) { console.warn(e); }
+}
+async function persist(list) {
+  await DB.saveContagens(list);
+  list.forEach(c => { const i = S.contagens.findIndex(x => x.id === c.id); if (i >= 0) S.contagens[i] = c; else S.contagens.push(c); });
+  S.latest = latestMap(S.contagens);
+}
+
+/* ---------- render geral ---------- */
+function renderAll(full = true) {
+  const sa = S.config.saldoAtualizadoEm;
+  $('#saldoInfo').textContent = sa ? `Saldo Protheus: ${fmtDT(sa)} · ${nf0.format(S.saldo.length)} itens` : 'Saldo Protheus: nenhum arquivo importado';
+  $('#cntList').textContent = nf0.format(S.contagens.length);
+  if (full) { fillFilters(); fillConferentes(); }
+  renderDash(); renderList();
+  if (!$('#view-add').classList.contains('hidden') || full) updateItemBox();
+}
+
+function fillFilters() {
+  // período
+  const months = [...new Set(S.contagens.map(c => c.data.slice(0, 7)))].sort().reverse();
+  const dp = $('#dPeriodo'), cur = dp.value;
+  dp.innerHTML = '<option value="">Todos</option>' + months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join('');
+  dp.value = months.includes(cur) ? cur : (cur === '' && dp.dataset.touched ? '' : (months[0] || ''));
+  // armazéns
+  const arms = [...new Set([...S.saldo.map(r => r.armazem), ...S.contagens.map(c => c.armazem)])].sort();
+  for (const [id, label] of [['#dArm', 'Todos'], ['#fArm', 'Armazém']]) {
+    const el = $(id), v = el.value; el.innerHTML = `<option value="">${label}</option>` + arms.map(a => `<option>${esc(a)}</option>`).join(''); el.value = arms.includes(v) ? v : '';
+  }
+  const confs = [...new Set([...S.config.conferentes, ...S.contagens.map(c => c.conferente).filter(Boolean)])].sort();
+  const fc = $('#fConf'), v = fc.value; fc.innerHTML = '<option value="">Conferente</option>' + confs.map(a => `<option>${esc(a)}</option>`).join(''); fc.value = confs.includes(v) ? v : '';
+}
+function fillConferentes() {
+  const sel = $('#aConf'), v = sel.value || lsGet('inv_last_conf', '');
+  const confs = [...new Set(S.config.conferentes)];
+  sel.innerHTML = '<option value="">Selecione…</option>' + confs.map(c => `<option>${esc(c)}</option>`).join('');
+  sel.value = confs.includes(v) ? v : '';
+}
+
+/* ---------- DASHBOARD ---------- */
+let topMode = 'qtd';
+function renderDash() {
+  const per = $('#dPeriodo').value, arm = $('#dArm').value;
+  const cs = S.contagens.filter(c => (!per || c.data.startsWith(per)) && (!arm || c.armazem === arm));
+  const lat = [...latestMap(cs).values()];
+  const sc = S.saldo.filter(r => !arm || r.armazem === arm);
+  const body = $('#dashBody');
+  if (!S.saldo.length && !S.contagens.length) {
+    body.innerHTML = `<div class="card empty"><img src="assets/coruja.png" alt=""><h3>Bem-vindo!</h3><p>Comece em <b>⚙ Configurações</b>: importe o saldo do Protheus (Consulta Saldo Estoque) e, se quiser, as contagens da planilha antiga.</p></div>`; return;
+  }
+  const skuCad = new Set(sc.map(r => r.cod)).size, skuCont = new Set(lat.map(c => c.cod)).size;
+  const st = c => statusOf(c);
+  const corretos = lat.filter(c => st(c) === 'CORRETO').length;
+  const falt = lat.filter(c => st(c) === 'FALTANDO'), sobr = lat.filter(c => st(c) === 'SOBRANDO');
+  const diverg = falt.length + sobr.length, acur = corretos + diverg ? corretos / (corretos + diverg) : 0;
+  const unidCad = sc.reduce((s, r) => s + r.qtd, 0), unidCont = lat.reduce((s, c) => s + (considered(c) || 0), 0);
+  const valEst = sc.reduce((s, r) => s + r.valor, 0), valCont = lat.reduce((s, c) => s + (considered(c) || 0) * c.custo, 0);
+  const valDiv = lat.reduce((s, c) => s + (diffOf(c) || 0) * c.custo, 0);
+  const abertas = lat.filter(c => c.status === 'ABERTA');
+  const cob = skuCad ? skuCont / skuCad : 0;
+  const armsCont = new Set(cs.map(c => c.armazem)).size;
+  const kpi = (l, v, cls = '', extra = '') => `<div class="kpi ${cls}"><small>${l}</small><b title="${esc(v)}">${v}</b>${extra}</div>`;
+
+  // por armazém
+  const byArm = new Map();
+  lat.forEach(c => { if (!byArm.has(c.armazem)) byArm.set(c.armazem, { n: 0, ok: 0 }); const a = byArm.get(c.armazem); a.n++; if (st(c) === 'CORRETO') a.ok++; });
+  const cadArm = new Map(); S.saldo.forEach(r => cadArm.set(r.armazem, (cadArm.get(r.armazem) || 0) + 1));
+  const armRows = [...new Set([...byArm.keys()])].sort().map(a => {
+    const x = byArm.get(a), cad = cadArm.get(a) || 0, ac = x.n ? x.ok / x.n : 0;
+    const desc = (S.saldo.find(r => r.armazem === a) || {}).arm_desc || '';
+    return `<tr><td><b>${esc(a)}</b> <small>${esc(desc)}</small></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(ac, true)}</td><td class="n">${nf0.format(cad)}</td><td>${pbar(cad ? Math.min(1, x.n / cad) : 0)}</td></tr>`;
+  }).join('');
+
+  // por conferente
+  const byC = new Map();
+  lat.forEach(c => { const k = c.conferente || '—'; if (!byC.has(k)) byC.set(k, { n: 0, ok: 0 }); const a = byC.get(k); a.n++; if (st(c) === 'CORRETO') a.ok++; });
+  const confRows = [...byC.entries()].sort((a, b) => b[1].n - a[1].n).map(([k, x]) => `<tr><td><b>${esc(k)}</b></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(x.n ? x.ok / x.n : 0, true)}</td></tr>`).join('');
+
+  // ABC
+  const latKeys = new Set(lat.map(c => c.key));
+  const abcRows = ['A', 'B', 'C'].map(k => {
+    const keys = sc.filter(r => S.abc.get(r.key) === k), done = keys.filter(r => latKeys.has(r.key)).length;
+    const v = keys.reduce((s, r) => s + r.valor, 0);
+    return `<tr><td><span class="abc ${k}">${k}</span></td><td class="n">${nf0.format(keys.length)}</td><td class="n">${nf0.format(done)}</td><td>${pbar(keys.length ? done / keys.length : 0)}</td><td class="n">${nfBRL0.format(v)}</td></tr>`;
+  }).join('');
+
+  // top divergências
+  const top = lat.filter(c => diffOf(c) !== 0 && diffOf(c) !== null)
+    .sort((a, b) => topMode === 'qtd' ? Math.abs(diffOf(b)) - Math.abs(diffOf(a)) : Math.abs(diffOf(b) * b.custo) - Math.abs(diffOf(a) * a.custo)).slice(0, 10);
+  const topRows = top.map(c => { const d = diffOf(c); return `<tr><td class="mono">${esc(c.cod)}</td><td>${esc(c.descricao)}</td><td>${esc(c.armazem)}</td><td class="n">${nfN.format(c.saldo_snap)}</td><td class="n">${nfN.format(considered(c))}</td><td class="n"><b style="color:${d < 0 ? 'var(--bad)' : '#8a5a00'}">${d > 0 ? '+' : ''}${nfN.format(d)}</b></td><td class="n">${nfBRL.format(d * c.custo)}</td></tr>`; }).join('');
+
+  // por dia
+  const byDay = new Map();
+  cs.forEach(c => { const x = byDay.get(c.data) || { n: 0, d: 0 }; x.n++; if (statusOf(c) && statusOf(c) !== 'CORRETO') x.d++; byDay.set(c.data, x); });
+  const days = [...byDay.keys()].sort().slice(-31), maxD = Math.max(1, ...days.map(d => byDay.get(d).n));
+  const dayBars = days.map(d => { const x = byDay.get(d); return `<div class="c" title="${fmtDate(d)}: ${x.n} contagens, ${x.d} divergentes"><b>${x.n}</b><i class="d" style="height:${x.d / maxD * 130}px"></i><i style="height:${(x.n - x.d) / maxD * 130}px"></i><span>${d.slice(8)}</span></div>`; }).join('');
+
+  const pend = abertas.sort((a, b) => a.data.localeCompare(b.data)).slice(0, 8).map(c => `<tr><td class="mono">${esc(c.cod)}</td><td>${esc(c.descricao)}</td><td>${esc(c.armazem)}</td><td class="n"><button class="btn sm" data-recount="${esc(c.key)}">${nextN(c)}ª</button></td></tr>`).join('');
+
+  body.innerHTML = `
+  <div class="kpis">
+    ${kpi('SKUs cadastrados', nf0.format(skuCad))}
+    ${kpi('SKUs contados', nf0.format(skuCont), 'b')}
+    ${kpi('Cobertura de inventário', pct(cob), 'y', `<div class="meter"><i style="width:${Math.min(100, cob * 100)}%"></i></div>`)}
+    ${kpi('Acuracidade geral', pct(acur), acur >= 0.95 ? 'good' : acur >= 0.85 ? 'y' : 'bad', `<em>${nf0.format(corretos)} de ${nf0.format(corretos + diverg)} itens</em>`)}
+    ${kpi('Itens corretos', nf0.format(corretos), 'good')}
+    ${kpi('Itens c/ divergência', nf0.format(diverg), diverg ? 'bad' : 'good')}
+    ${kpi('Unid. cadastradas', nf0.format(unidCad))}
+    ${kpi('Unid. contadas', nf0.format(unidCont), 'b')}
+    ${kpi('Itens faltando', nf0.format(falt.length), 'bad')}
+    ${kpi('Itens sobrando', nf0.format(sobr.length), 'y')}
+    ${kpi('Valor em estoque', nfBRLc.format(valEst), '', `<em>${nfBRL0.format(valEst)}</em>`)}
+    ${kpi('Valor contado', nfBRLc.format(valCont), 'b', `<em>${pct(valEst ? valCont / valEst : 0)} do estoque</em>`)}
+    ${kpi('Divergência líquida', nfBRLc.format(valDiv), valDiv < 0 ? 'bad' : 'y')}
+    ${kpi('Conferências', nf0.format(cs.length), '', `<em>${armsCont} armazém(ns) contado(s)</em>`)}
+  </div>
+  <div class="panels">
+    <div class="panel s8"><h3>Acurácia e volume por armazém</h3>
+      <table class="mini"><thead><tr><th>Armazém</th><th class="n">Conferidos</th><th class="n">Corretos</th><th>Acurácia</th><th class="n">Cadastrados</th><th>Cobertura</th></tr></thead><tbody>${armRows || '<tr><td colspan="6" class="muted">Sem contagens no período.</td></tr>'}</tbody></table></div>
+    <div class="panel s4"><h3>Aguardando recontagem <span class="badge open">${abertas.length}</span></h3>
+      <table class="mini"><tbody>${pend || '<tr><td class="muted">Nenhuma pendência 🎉</td></tr>'}</tbody></table>
+      ${abertas.length > 8 ? `<p class="muted">+ ${abertas.length - 8} na aba Contagens (filtro “Em conferência”).</p>` : ''}</div>
+    <div class="panel s6"><h3>Produtividade e acurácia por conferente</h3>
+      <table class="mini"><thead><tr><th>Conferente</th><th class="n">Itens</th><th class="n">Corretos</th><th>Acurácia</th></tr></thead><tbody>${confRows || '<tr><td colspan="4" class="muted">—</td></tr>'}</tbody></table></div>
+    <div class="panel s6"><h3>Cobertura por curva ABC</h3>
+      <table class="mini"><thead><tr><th>Classe</th><th class="n">Itens</th><th class="n">Contados</th><th>Cobertura</th><th class="n">Valor</th></tr></thead><tbody>${abcRows}</tbody></table></div>
+    <div class="panel s7"><h3>Top 10 divergências
+      <span class="seg"><button data-top="qtd" class="${topMode === 'qtd' ? 'on' : ''}">Qtd</button><button data-top="val" class="${topMode === 'val' ? 'on' : ''}">R$</button></span></h3>
+      <table class="mini"><thead><tr><th>Código</th><th>Descrição</th><th>Arm.</th><th class="n">Sistema</th><th class="n">Contado</th><th class="n">Dif.</th><th class="n">R$</th></tr></thead><tbody>${topRows || '<tr><td colspan="7" class="muted">Nenhuma divergência 🎉</td></tr>'}</tbody></table></div>
+    <div class="panel s5"><h3>Conferências por dia <small>■ corretas &nbsp;<span style="color:var(--yellow-d)">■</span> divergentes</small></h3>
+      <div class="bars">${dayBars || '<span class="muted">Sem dados.</span>'}</div></div>
+  </div>`;
+}
+function pbar(p, tone = false) {
+  const cls = tone ? (p >= 0.95 ? 'ok' : p >= 0.85 ? 'mid' : 'low') : '';
+  return `<div class="pbar ${cls}"><span><i style="width:${Math.min(100, p * 100)}%"></i></span><b>${pct(p)}</b></div>`;
+}
+
+/* ---------- LISTA DE CONTAGENS ---------- */
+function filteredList() {
+  const q = norm($('#fBusca').value.trim()), arm = $('#fArm').value, conf = $('#fConf').value, st = $('#fStatus').value, sit = $('#fSit').value, mes = $('#fMes').value;
+  return S.contagens.filter(c => (!arm || c.armazem === arm) && (!conf || c.conferente === conf) && (!st || statusOf(c) === st) && (!sit || c.status === sit) && (!mes || c.data.startsWith(mes)) &&
+    (!q || norm(c.cod + ' ' + c.descricao).includes(q))).sort((a, b) => b.data.localeCompare(a.data) || (b.criado_em || '').localeCompare(a.criado_em || ''));
+}
+function renderList() {
+  const all = filteredList(), rows = all.slice(0, S.listLimit);
+  const open = all.filter(c => c.status === 'ABERTA').length, div = all.filter(c => ['FALTANDO', 'SOBRANDO'].includes(statusOf(c))).length;
+  $('#listSum').innerHTML = `<span><b>${nf0.format(all.length)}</b> contagens</span><span><b>${open}</b> em conferência</span><span><b>${div}</b> com divergência</span>`;
+  $('#tbody').innerHTML = rows.map(c => {
+    const d = diffOf(c), s = statusOf(c), now = S.saldoByKey.get(c.key);
+    const moved = c.status === 'CONFERIDA' && now && round(now.qtd - c.saldo_snap) !== 0;
+    const acts = c.status === 'ABERTA'
+      ? `<button class="btn sm" data-act="recount" data-id="${c.id}" title="Lançar próxima contagem">Recontar</button> <button class="btn sm" data-act="close" data-id="${c.id}" title="Fechar conferência com a contagem atual">Fechar</button> <button class="btn sm" data-act="edit" data-id="${c.id}">✎</button>`
+      : `<button class="btn sm" data-act="reopen" data-id="${c.id}" title="Reabrir linha">Reabrir</button>`;
+    return `<tr class="${c.status === 'CONFERIDA' ? 'locked' : 'open'}">
+      <td title="${c.status === 'CONFERIDA' ? 'Conferida — saldo congelado' : 'Em conferência'}">${c.status === 'CONFERIDA' ? '🔒' : ''}</td>
+      <td class="mono">${esc(c.cod)}</td><td class="desc" title="${esc(c.descricao)}">${esc(c.descricao)}</td><td>${fmtDate(c.data)}</td><td>${esc(c.conferente)}</td><td>${esc(c.armazem)}</td>
+      <td class="n">${c.c1 ?? ''}</td><td class="n">${c.c2 ?? ''}</td><td class="n">${c.c3 ?? ''}</td><td class="n"><b>${considered(c) ?? ''}</b></td>
+      <td class="n">${nfN.format(c.saldo_snap)}</td><td class="n diff ${d < 0 ? 'neg' : d > 0 ? 'pos' : ''}">${d === null ? '' : (d > 0 ? '+' : '') + nfN.format(d)}</td>
+      <td>${s ? `<span class="badge ${s}">${s}</span>` : ''}${c.status === 'ABERTA' ? ' <span class="badge open">EM CONFERÊNCIA</span>' : ''}</td>
+      <td class="n">${now ? nfN.format(now.qtd) : '—'}${moved ? '<span class="moved">⚠ saldo mudou</span>' : ''}</td>
+      <td class="just" title="${esc(c.justificativa)}">${esc(c.justificativa)}</td><td class="act">${acts}</td></tr>`;
+  }).join('');
+  $('#listEmpty').classList.toggle('hidden', rows.length > 0);
+  $('#btnMore').classList.toggle('hidden', all.length <= S.listLimit);
+  $('#btnMore').textContent = `Mostrar mais (${nf0.format(all.length - S.listLimit)} restantes)`;
+}
+
+async function listAction(act, id) {
+  const c = S.contagens.find(x => x.id === id); if (!c) return;
+  if (act === 'recount') return goAdd(c.key);
+  if (act === 'edit') return openEdit(c);
+  try {
+    if (act === 'close') {
+      if (considered(c) === null) return toast('Lance ao menos uma contagem.');
+      const j = prompt('Fechar esta conferência com a contagem atual.\nJustificativa (opcional):', c.justificativa || ''); if (j === null) return;
+      await persist([{ ...c, status: 'CONFERIDA', justificativa: j, conferido_em: new Date().toISOString() }]); toast('Linha conferida e congelada 🔒');
+    } else if (act === 'reopen') {
+      if (!confirm('Reabrir esta linha para novas contagens?\nO saldo continua congelado.')) return;
+      await persist([{ ...c, status: 'ABERTA', conferido_em: null }]);
+    }
+    renderAll(false);
+  } catch (e) { alert('Erro ao salvar: ' + (e.message || e)); }
+}
+
+/* ---------- editar contagem ---------- */
+function buildEditDialog() {
+  const d = document.createElement('dialog'); d.id = 'dlgEdit';
+  d.innerHTML = `<form method="dialog" id="editForm"><div class="dlg-head"><h3>Editar contagem</h3><button type="button" class="btn ghost icon" data-close>✕</button></div>
+    <div class="dlg-body"><p id="eInfo" class="muted"></p>
+      <div class="row2"><label>Conferente<select id="eConf"></select></label><label>Data<input type="date" id="eData"></label></div>
+      <div class="row2" style="grid-template-columns:repeat(3,1fr);margin-top:12px"><label>1ª<input type="number" step="any" id="eC1"></label><label>2ª<input type="number" step="any" id="eC2"></label><label>3ª<input type="number" step="any" id="eC3"></label></div>
+      <label style="margin-top:12px">Justificativa<input id="eJust"></label></div>
+    <div class="dlg-foot" style="display:flex;justify-content:space-between"><button type="button" class="btn danger" id="eDel">Excluir</button><button type="submit" class="btn primary" id="eSave">Salvar</button></div></form>`;
+  document.body.appendChild(d);
+  let cur = null;
+  d.addEventListener('click', e => { if (e.target.closest('[data-close]')) d.close(); });
+  window.openEdit = c => {
+    cur = c; $('#eInfo').innerHTML = `<b>${esc(c.cod)}</b> — ${esc(c.descricao)} · arm. ${esc(c.armazem)} · saldo congelado: <b>${nfN.format(c.saldo_snap)}</b>`;
+    const confs = [...new Set([...S.config.conferentes, c.conferente].filter(Boolean))];
+    $('#eConf').innerHTML = confs.map(x => `<option ${x === c.conferente ? 'selected' : ''}>${esc(x)}</option>`).join('');
+    $('#eData').value = c.data; $('#eC1').value = c.c1 ?? ''; $('#eC2').value = c.c2 ?? ''; $('#eC3').value = c.c3 ?? ''; $('#eJust').value = c.justificativa || '';
+    d.showModal();
+  };
+  $('#eDel', d).onclick = async () => {
+    if (!confirm('Excluir esta contagem definitivamente?')) return;
+    try { await DB.deleteContagem(cur.id); S.contagens = S.contagens.filter(x => x.id !== cur.id); S.latest = latestMap(S.contagens); d.close(); renderAll(false); toast('Contagem excluída'); } catch (e) { alert(e.message || e); }
+  };
+  $('#editForm', d).onsubmit = async e => {
+    e.preventDefault();
+    const c = { ...cur, conferente: $('#eConf').value, data: $('#eData').value || cur.data, c1: num($('#eC1').value), c2: num($('#eC2').value), c3: num($('#eC3').value), justificativa: $('#eJust').value };
+    if (considered(c) === null) return alert('Informe ao menos uma contagem.');
+    if (diffOf(c) === 0 || c.c3 !== null) { c.status = 'CONFERIDA'; c.conferido_em = new Date().toISOString(); }
+    try { await persist([c]); d.close(); renderAll(false); toast('Contagem atualizada'); } catch (er) { alert(er.message || er); }
+  };
+}
+
+/* ---------- LANÇAR CONTAGEM ---------- */
+const A = { cod: null, rows: [], hl: -1 };
+function search(q) {
+  q = norm(q.trim()); if (!q) return []; const toks = q.split(/\s+/), out = [];
+  for (const it of S.codList) {
+    let g = -1;
+    if (it.cod === q) g = 0; else if (it.cod.startsWith(q)) g = 1; else if (toks.every(t => it.n.includes(t))) g = 2;
+    if (g >= 0) { out.push([g, it]); if (out.length > 400) break; }
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1].cod.localeCompare(b[1].cod)).slice(0, 8).map(x => x[1]);
+}
+function showSug() {
+  const list = search($('#aBusca').value), ul = $('#aSug');
+  if (!list.length) { ul.classList.add('hidden'); A.hl = -1; if ($('#aBusca').value.trim() && S.saldo.length) { ul.innerHTML = '<li><small>Nenhum item encontrado na base de saldo.</small></li>'; ul.classList.remove('hidden'); } return; }
+  A.hl = 0;
+  ul.innerHTML = list.map((it, i) => { const n = (S.byCod.get(it.cod) || []).length; return `<li data-cod="${esc(it.cod)}" class="${i === 0 ? 'hl' : ''}"><span class="cod">${esc(it.cod)}</span><span>${esc(it.desc)}</span><small>${n} arm.</small></li>`; }).join('');
+  ul.classList.remove('hidden');
+}
+function pickCod(cod) {
+  const rows = S.byCod.get(cod) || []; if (!rows.length) return;
+  A.cod = cod; A.rows = rows; $('#aBusca').value = `${cod} · ${rows[0].descricao}`; $('#aSug').classList.add('hidden');
+  fillArmOptions(); $('#aMsg').classList.add('hidden'); updateItemBox();
+  ($('#aArm').value ? $('#aQtd') : $('#aArm')).focus();
+}
+function fillArmOptions(selectKey) {
+  const blind = $('#aCega').checked, sel = $('#aArm');
+  sel.innerHTML = (A.rows.length > 1 ? '<option value="">Selecione…</option>' : '') + A.rows.map(r => `<option value="${esc(r.key)}">${esc(r.armazem)}${r.arm_desc ? ' — ' + esc(r.arm_desc) : ''}${r.filial ? ' · filial ' + esc(r.filial) : ''}${blind ? '' : ' · saldo ' + nfN.format(r.qtd)}</option>`).join('');
+  if (selectKey) sel.value = selectKey;
+  if (!A.rows.length) sel.innerHTML = '<option value="">—</option>';
+}
+function updateItemBox() {
+  const box = $('#aItem'), key = $('#aArm').value, blind = $('#aCega').checked;
+  if (!A.cod) { box.classList.add('hidden'); $('#aQtdLbl').textContent = '1ª contagem · Quantidade'; return; }
+  const row = S.saldoByKey.get(key) || A.rows[0], last = key ? S.latest.get(key) : null; let n = 1, extra = '';
+  if (last && last.status === 'ABERTA') {
+    n = nextN(last) || 3;
+    extra = `<div class="warn">Item em conferência desde ${fmtDate(last.data)} — lançando a <b>${n}ª contagem</b>.${blind ? '' : ` (1ª: ${last.c1 ?? '—'}${last.c2 !== null ? ', 2ª: ' + last.c2 : ''})`}</div>`;
+  } else if (last) {
+    extra = `<div class="warn">🔒 Já conferido em ${fmtDate(last.data)} (saldo congelado em ${blind ? '•••' : nfN.format(last.saldo_snap)}). Gravar cria uma <b>nova conferência</b> usando o saldo atual do Protheus.</div>`;
+  }
+  $('#aQtdLbl').textContent = `${n}ª contagem · Quantidade`;
+  box.innerHTML = `<b>${esc(row.cod)}</b> — ${esc(row.descricao)}<br><span class="muted">Curva ${S.abc.get(row.key) || 'C'} · ${blind ? 'saldo oculto (contagem cega)' : 'saldo no sistema: <b>' + nfN.format(row.qtd) + '</b>'}</span>${extra}`;
+  box.classList.remove('hidden');
+}
+function goAdd(key) {
+  const row = S.saldoByKey.get(key); if (!row) return toast('Item não está mais na base de saldo.');
+  switchTab('add'); A.cod = row.cod; A.rows = S.byCod.get(row.cod) || [row];
+  $('#aBusca').value = `${row.cod} · ${row.descricao}`; fillArmOptions(key); updateItemBox(); $('#aMsg').classList.add('hidden'); $('#aQtd').focus();
+}
+async function submitAdd(e) {
+  e.preventDefault(); const msg = $('#aMsg'), btn = e.submitter;
+  const key = $('#aArm').value, row = S.saldoByKey.get(key), conf = $('#aConf').value;
+  const qtd = parseFloat(String($('#aQtd').value).replace(',', '.')), just = $('#aJust').value.trim();
+  if (!row) return setMsg(msg, 'Escolha o item (e o armazém) na lista de busca.', 'bad');
+  if (!conf) return setMsg(msg, 'Selecione o conferente.', 'bad');
+  if (!isFinite(qtd) || qtd < 0) return setMsg(msg, 'Informe uma quantidade válida.', 'bad');
+  const last = S.latest.get(key), now = new Date().toISOString(); let c, n;
+  if (last && last.status === 'ABERTA') {
+    n = nextN(last); if (!n) return setMsg(msg, 'Esta linha já tem as 3 contagens. Use ✎ Editar na aba Contagens.', 'bad');
+    c = { ...last, ['c' + n]: qtd }; if (just) c.justificativa = just;
+  } else {
+    n = 1; c = { id: uuid(), key, filial: row.filial, cod: row.cod, descricao: row.descricao, armazem: row.armazem, data: $('#aData').value || todayISO(), conferente: conf, c1: qtd, c2: null, c3: null, saldo_snap: row.qtd, custo: row.custo, status: 'ABERTA', justificativa: just, rodada: last ? last.rodada + 1 : 1, criado_por: S.user, criado_em: now, conferido_em: null };
+  }
+  const d = diffOf(c); if (d === 0 || n === 3) { c.status = 'CONFERIDA'; c.conferido_em = now; }
+  btn.disabled = true;
+  try { await persist([c]); } catch (er) { btn.disabled = false; return setMsg(msg, 'Erro ao salvar: ' + (er.message || er), 'bad'); }
+  btn.disabled = false; lsSet('inv_last_conf', conf);
+  const s = statusOf(c);
+  S.recent.unshift({ c, n, s }); S.recent = S.recent.slice(0, 12);
+  if (d === 0) setMsg(msg, `✔ CORRETO — contado ${nfN.format(qtd)} = sistema ${nfN.format(c.saldo_snap)}. Linha conferida e congelada 🔒`, 'ok');
+  else if (c.status === 'CONFERIDA') setMsg(msg, `Conferida com divergência: contado ${nfN.format(qtd)} × sistema ${nfN.format(c.saldo_snap)} (${d > 0 ? '+' : ''}${nfN.format(d)}). Linha congelada 🔒`, 'warn');
+  else setMsg(msg, `⚠ DIVERGÊNCIA — contado ${nfN.format(qtd)} × sistema ${nfN.format(c.saldo_snap)} (${d > 0 ? '+' : ''}${nfN.format(d)}). O item ficou EM CONFERÊNCIA: faça a ${n + 1}ª contagem.<br><button type="button" class="btn sm" id="btnNext">Lançar ${n + 1}ª contagem agora</button>`, 'bad', true);
+  const nx = $('#btnNext'); if (nx) nx.onclick = () => goAdd(key);
+  $('#aQtd').value = ''; $('#aJust').value = '';
+  if (c.status === 'CONFERIDA') { A.cod = null; A.rows = []; $('#aBusca').value = ''; fillArmOptions(); $('#aArm').innerHTML = '<option value="">—</option>'; updateItemBox(); $('#aBusca').focus(); }
+  else updateItemBox();
+  renderAll(false); renderRecent();
+}
+function renderRecent() {
+  $('#recentEmpty').classList.toggle('hidden', S.recent.length > 0);
+  $('#recent').innerHTML = S.recent.map(({ c, n, s }) => `<li><span><b>${esc(c.cod)}</b> ${esc(c.descricao).slice(0, 38)}<br><small>arm. ${esc(c.armazem)} · ${n}ª = ${nfN.format(c['c' + n])}</small></span><span>${s ? `<span class="badge ${s}">${s}</span>` : ''}${c.status === 'CONFERIDA' ? ' 🔒' : ''}</span></li>`).join('');
+}
+
+/* ---------- IMPORTAÇÕES ---------- */
+const hnorm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const readWB = file => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => { try { res(XLSX.read(new Uint8Array(r.result), { type: 'array' })); } catch (e) { rej(e); } }; r.onerror = rej; r.readAsArrayBuffer(file); });
+const csvList = s => String(s || '').split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+
+async function importSaldo(file) {
+  const out = $('#impSaldoMsg'); setMsg(out, 'Lendo planilha…', 'info');
+  try {
+    const wb = await readWB(file); let rows = null;
+    const names = [...wb.SheetNames].sort((a, b) => (hnorm(b) === 'DADOS') - (hnorm(a) === 'DADOS'));
+    for (const n of names) { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { defval: null, raw: true }); if (r.length && Object.keys(r[0]).some(k => hnorm(k) === 'B2COD')) { rows = r; break; } }
+    if (!rows) throw new Error('Não encontrei as colunas B2_COD / B2_LOCAL / B2_QATU. Envie a aba “Dados” da Consulta Saldo Estoque.');
+    const col = (r, name) => { for (const k in r) if (hnorm(k) === name) return r[k]; return null; };
+    const fil = csvList($('#cFiliais').value), arms = csvList($('#cArms').value);
+    const m = new Map(); let lidas = 0;
+    for (const r of rows) {
+      let cod = col(r, 'B2COD'); if (cod === null || cod === '') continue; cod = typeof cod === 'number' ? String(cod).padStart(9, '0') : String(cod).trim();
+      const filial = String(col(r, 'B2FILIAL') ?? '').trim(), arm = normArm(col(r, 'B2LOCAL'));
+      if (!arm) continue; lidas++;
+      if (fil.length && !fil.includes(filial)) continue; if (arms.length && !arms.includes(arm)) continue;
+      const key = `${filial}|${cod}|${arm}`, q = Number(col(r, 'B2QATU')) || 0, v = Number(col(r, 'B2VATU1')) || 0, cm = Number(col(r, 'B2CM1')) || 0;
+      const x = m.get(key) || { key, filial, cod, descricao: String(col(r, 'B1DESC') ?? '').trim(), armazem: arm, arm_desc: String(col(r, 'NNRDESCRI') ?? '').trim(), tipo: String(col(r, 'B1TIPO') ?? ''), grupo: String(col(r, 'B1GRUPO') ?? ''), qtd: 0, valor: 0, cm };
+      x.qtd = round(x.qtd + q); x.valor = round(x.valor + v, 4); m.set(key, x);
+    }
+    const novo = [...m.values()].map(x => { const { cm, ...r } = x; r.custo = r.qtd > 0 && r.valor > 0 ? round(r.valor / r.qtd, 6) : cm; return r; });
+    if (!novo.length) throw new Error('Nenhuma linha dentro do escopo (filiais/armazéns). Revise o escopo abaixo.');
+    const old = S.saldoByKey; let add = 0, chg = 0; novo.forEach(r => { const o = old.get(r.key); if (!o) add++; else if (o.qtd !== r.qtd) chg++; });
+    const keys = new Set(novo.map(r => r.key)); const gone = [...old.keys()].filter(k => !keys.has(k)).length;
+    const prot = S.contagens.filter(c => c.status === 'CONFERIDA').length;
+    if (!confirm(`Importar ${nf0.format(novo.length)} itens de saldo (de ${nf0.format(lidas)} linhas lidas)?\n\n• Novos: ${add}\n• Saldo alterado: ${chg}\n• Saem da base: ${gone}\n\n🔒 ${prot} contagens conferidas permanecem com o saldo congelado.`)) return setMsg(out, 'Importação cancelada.', 'warn');
+    setMsg(out, 'Gravando…', 'info');
+    await DB.replaceSaldo(novo);
+    S.config = { ...S.config, saldoAtualizadoEm: new Date().toISOString(), saldoArquivo: file.name, filiais: fil, armazens: arms };
+    await DB.saveConfig(S.config);
+    await loadAll();
+    setMsg(out, `✔ Saldo atualizado: ${nf0.format(novo.length)} itens (${add} novos, ${chg} alterados, ${gone} removidos). Contagens já conferidas não foram tocadas.`, 'ok');
+  } catch (e) { console.error(e); setMsg(out, '✖ ' + (e.message || e), 'bad'); }
+}
+
+async function importHist(file) {
+  const out = $('#impHistMsg'); setMsg(out, 'Lendo planilha…', 'info');
+  try {
+    const wb = await readWB(file); let sheet = null, hdr = -1, aoa;
+    for (const n of wb.SheetNames) {
+      const a = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: null, raw: true });
+      for (let i = 0; i < Math.min(15, a.length); i++) { const h = a[i].map(hnorm); if (h.includes('CODIGO') && h.includes('CONFERENTE')) { sheet = n; hdr = i; aoa = a; break; } }
+      if (sheet) break;
+    }
+    if (!sheet) throw new Error('Não achei a aba de contagens (colunas CÓDIGO e CONFERENTE).');
+    const H = aoa[hdr].map(hnorm), ix = (...names) => { for (const n of names) { const i = H.findIndex(h => h === n || h.startsWith(n)); if (i >= 0) return i; } return -1; };
+    const I = { cod: ix('CODIGO'), desc: ix('DESCRICAO'), data: ix('DATADACONTAGEM', 'DATA'), conf: ix('CONFERENTE'), arm: ix('ARMAZEM'), c1: ix('1CONTAGEM', '1'), c2: ix('2CONTAGEM', '2'), c3: ix('3CONTAGEM', '3'), sis: ix('QUANTIDADESISTEMA'), just: ix('JUSTIFICATIVA') };
+    if (I.cod < 0 || I.arm < 0 || I.c1 < 0) throw new Error('Colunas esperadas não encontradas (CÓDIGO, ARMAZÉM, 1ª CONTAGEM).');
+    const have = new Set(S.contagens.map(c => `${c.key}|${c.data}|${c.c1}|${c.c2}|${c.c3}`)), seen = new Map();
+    const byCA = new Map(S.saldo.map(r => [r.cod + '|' + r.armazem, r]));
+    const list = []; let pulados = 0, dup = 0, semArm = 0;
+    for (const r of aoa.slice(hdr + 1)) {
+      const cod = r[I.cod] == null ? '' : (typeof r[I.cod] === 'number' ? String(r[I.cod]).padStart(9, '0') : String(r[I.cod]).trim()); if (!cod) continue;
+      const armRaw = String(r[I.arm] ?? '').trim().toUpperCase();
+      if (!armRaw || /SELECION/.test(armRaw)) { semArm++; continue; }
+      const arm = normArm(armRaw), c1 = num(r[I.c1]), c2 = I.c2 >= 0 ? num(r[I.c2]) : null, c3 = I.c3 >= 0 ? num(r[I.c3]) : null;
+      if (c1 === null && c2 === null && c3 === null) { pulados++; continue; }
+      let data = r[I.data]; if (typeof data === 'number') { const p = XLSX.SSF.parse_date_code(data); data = `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; } else data = todayISO();
+      const base = byCA.get(cod + '|' + arm), filial = base ? base.filial : '', key = `${filial}|${cod}|${arm}`;
+      const sis = I.sis >= 0 && num(r[I.sis]) !== null ? num(r[I.sis]) : (base ? base.qtd : 0);
+      const sig = `${key}|${data}|${c1}|${c2}|${c3}`; if (have.has(sig)) { dup++; continue; } have.add(sig);
+      const rod = (seen.get(key) || 0) + 1 + (S.latest.get(key)?.rodada || 0); seen.set(key, (seen.get(key) || 0) + 1);
+      list.push({ id: uuid(), key, filial, cod, descricao: String(r[I.desc] ?? (base ? base.descricao : '')).trim() || (base ? base.descricao : ''), armazem: arm, data, conferente: String(r[I.conf] ?? '').trim().toUpperCase(), c1, c2, c3, saldo_snap: sis, custo: base ? base.custo : 0, status: 'CONFERIDA', justificativa: I.just >= 0 ? String(r[I.just] ?? '') : '', rodada: rod, criado_por: S.user || 'importação', criado_em: new Date(data + 'T12:00:00').toISOString(), conferido_em: new Date(data + 'T12:00:00').toISOString() });
+    }
+    if (!list.length) throw new Error(`Nada novo para importar (duplicadas: ${dup}, sem contagem: ${pulados}, armazém “SELECIONE”: ${semArm}).`);
+    if (!confirm(`Importar ${nf0.format(list.length)} contagens como CONFERIDAS 🔒?\n\nPuladas: ${semArm} sem armazém selecionado, ${dup} já existentes, ${pulados} sem contagem.`)) return setMsg(out, 'Importação cancelada.', 'warn');
+    setMsg(out, 'Gravando…', 'info'); await persist(list); const names = list.map(c => c.conferente).filter(Boolean);
+    S.config.conferentes = [...new Set([...S.config.conferentes, ...names])]; await DB.saveConfig(S.config);
+    renderAll(true); setMsg(out, `✔ ${nf0.format(list.length)} contagens importadas e congeladas. Puladas: ${semArm} sem armazém, ${dup} duplicadas.`, 'ok');
+  } catch (e) { console.error(e); setMsg(out, '✖ ' + (e.message || e), 'bad'); }
+}
+
+function exportXlsx() {
+  const rows = filteredList().map(c => ({
+    'CODIGO': c.cod, 'DESCRIÇÃO': c.descricao, 'DATA DA CONTAGEM': fmtDate(c.data), 'CONFERENTE': c.conferente, 'FILIAL': c.filial, 'ARMAZÉM': c.armazem,
+    '1° CONTAGEM': c.c1, '2° CONTAGEM': c.c2, '3° CONTAGEM': c.c3, 'QUANTIDADE CONSIDERADA': considered(c), 'QUANTIDADE SISTEMA': c.saldo_snap, 'DIFERENÇA': diffOf(c),
+    'STATUS SALDO': statusOf(c), 'SITUAÇÃO': c.status === 'CONFERIDA' ? 'CONFERIDA' : 'EM CONFERÊNCIA', 'JUSTIFICATIVA': c.justificativa, 'VALOR UNITÁRIO': c.custo, 'VALOR DA DIFERENÇA': round((diffOf(c) || 0) * c.custo, 2), 'RODADA': c.rodada
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows), wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'CONTAGENS');
+  XLSX.writeFile(wb, `Inventario_Rotativo_${todayISO()}.xlsx`);
+}
+
+/* ---------- configurações ---------- */
+function openSettings() {
+  $('#cFiliais').value = S.config.filiais.join(', '); $('#cArms').value = S.config.armazens.join(', '); $('#cConf').value = S.config.conferentes.join('\n');
+  ['#impSaldoMsg', '#impHistMsg'].forEach(s => $(s).classList.add('hidden')); $('#fileSaldo').value = ''; $('#fileHist').value = '';
+  $('#dlgSet').showModal();
+}
+async function saveSettings() {
+  S.config = { ...S.config, filiais: csvList($('#cFiliais').value), armazens: csvList($('#cArms').value), conferentes: [...new Set($('#cConf').value.split('\n').map(x => x.trim().toUpperCase()).filter(Boolean))] };
+  try { await DB.saveConfig(S.config); $('#dlgSet').close(); renderAll(true); toast('Configurações salvas'); } catch (e) { alert(e.message || e); }
+}
+
+/* ---------- navegação ---------- */
+function switchTab(t) {
+  $$('.tab').forEach(b => { const on = b.dataset.tab === t; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+  $$('.view').forEach(v => v.classList.toggle('hidden', v.id !== 'view-' + t));
+  history.replaceState(null, '', '#' + t);
+  if (t === 'add') { if (!$('#aData').value) $('#aData').value = todayISO(); renderRecent(); updateItemBox(); }
+  if (t === 'dash') renderDash();
+}
+
+/* ---------- inicialização ---------- */
+function bind() {
+  $$('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+  $('#btnSettings').onclick = openSettings;
+  $('#dlgSet').addEventListener('click', e => { if (e.target.closest('[data-close]')) $('#dlgSet').close(); });
+  $('#btnSaveSet').onclick = saveSettings;
+  $('#fileSaldo').onchange = e => e.target.files[0] && importSaldo(e.target.files[0]);
+  $('#fileHist').onchange = e => e.target.files[0] && importHist(e.target.files[0]);
+  $('#btnWipe').onclick = async () => {
+    if (prompt('Isso apaga TODAS as contagens (o saldo permanece).\nDigite APAGAR para confirmar:') !== 'APAGAR') return;
+    try { await DB.wipeContagens(); S.contagens = []; S.latest = new Map(); renderAll(true); toast('Contagens apagadas'); } catch (e) { alert(e.message || e); }
+  };
+  $('#dPeriodo').onchange = e => { e.target.dataset.touched = 1; renderDash(); }; $('#dArm').onchange = renderDash;
+  $('#dashBody').addEventListener('click', e => {
+    const t = e.target.closest('[data-top]'); if (t) { topMode = t.dataset.top; return renderDash(); }
+    const r = e.target.closest('[data-recount]'); if (r) goAdd(r.dataset.recount);
+  });
+  ['fBusca', 'fArm', 'fConf', 'fStatus', 'fSit', 'fMes'].forEach(id => $('#' + id).addEventListener('input', () => { S.listLimit = 200; renderList(); }));
+  $('#btnMore').onclick = () => { S.listLimit += 300; renderList(); };
+  $('#btnExport').onclick = exportXlsx;
+  $('#tbody').addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) listAction(b.dataset.act, b.dataset.id); });
+  // lançar
+  const bu = $('#aBusca');
+  bu.addEventListener('input', () => { A.cod = null; A.rows = []; fillArmOptions(); $('#aArm').innerHTML = '<option value="">—</option>'; updateItemBox(); showSug(); });
+  bu.addEventListener('focus', () => { if (bu.value && !A.cod) showSug(); });
+  bu.addEventListener('keydown', e => {
+    const ul = $('#aSug'), items = $$('li[data-cod]', ul);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (!items.length) return; e.preventDefault(); A.hl = (A.hl + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items.forEach((li, i) => li.classList.toggle('hl', i === A.hl)); }
+    else if (e.key === 'Enter') { if (!ul.classList.contains('hidden') && items.length) { e.preventDefault(); pickCod(items[Math.max(0, A.hl)].dataset.cod); } else if (!A.cod) e.preventDefault(); }
+    else if (e.key === 'Escape') ul.classList.add('hidden');
+  });
+  $('#aSug').addEventListener('mousedown', e => { const li = e.target.closest('li[data-cod]'); if (li) { e.preventDefault(); pickCod(li.dataset.cod); } });
+  document.addEventListener('click', e => { if (!e.target.closest('.acwrap')) $('#aSug').classList.add('hidden'); });
+  $('#aArm').onchange = () => { updateItemBox(); if ($('#aArm').value) $('#aQtd').focus(); };
+  $('#aCega').onchange = () => { const k = $('#aArm').value; fillArmOptions(k); updateItemBox(); };
+  $('#addForm').onsubmit = submitAdd;
+}
+
+async function start() {
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  const chip = $('#modeChip'); chip.textContent = ONLINE ? '● Online · compartilhado' : 'Modo local · dados só neste navegador'; chip.classList.toggle('on', ONLINE);
+  if (S.user && ONLINE) { $('#userBox').classList.remove('hidden'); $('#userEmail').textContent = S.user; }
+  $('#aData').value = todayISO();
+  try { await loadAll(); } catch (e) { console.error(e); alert('Não consegui carregar os dados: ' + (e.message || e) + '\nConfira se o supabase-setup.sql foi executado.'); }
+  const t = (location.hash || '#dash').slice(1); switchTab(['dash', 'list', 'add'].includes(t) ? t : 'dash');
+  if (ONLINE) {
+    let deb; sb.channel('rt-contagens').on('postgres_changes', { event: '*', schema: 'public', table: 'contagens' }, () => { clearTimeout(deb); deb = setTimeout(reloadContagens, 600); }).subscribe();
+  }
+}
+
+async function boot() {
+  buildEditDialog(); bind();
+  if (!ONLINE) return start();
+  sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+  const showLogin = () => { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); };
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault(); $('#loginErr').textContent = '';
+    const { data, error } = await sb.auth.signInWithPassword({ email: $('#loginEmail').value.trim(), password: $('#loginPass').value });
+    if (error) return $('#loginErr').textContent = 'E-mail ou senha inválidos.';
+    S.user = data.user.email; start();
+  };
+  $('#logout').onclick = async e => { e.preventDefault(); await sb.auth.signOut(); location.reload(); };
+  const { data } = await sb.auth.getSession();
+  if (data.session) { S.user = data.session.user.email; start(); } else showLogin();
+}
+boot();
+})();
