@@ -92,7 +92,7 @@ const DB = ONLINE ? Remote : Local;
 
 /* ---------- estado ---------- */
 const S = {
-  saldo: [], saldoByKey: new Map(), byCod: new Map(), codList: [], abc: new Map(),
+  saldo: [], saldoByKey: new Map(), byCod: new Map(), codU: new Map(), codList: [], abc: new Map(),
   contagens: [], latest: new Map(), config: { ...DEFAULT_CFG }, user: null, recent: [], listLimit: 200
 };
 
@@ -110,7 +110,7 @@ function reindex() {
   S.saldoByKey = new Map(S.saldo.map(r => [r.key, r]));
   const bc = new Map();
   S.saldo.forEach(r => { if (!bc.has(r.cod)) bc.set(r.cod, []); bc.get(r.cod).push(r); });
-  S.byCod = bc;
+  S.byCod = bc; S.codU = new Map([...bc.keys()].map(k => [k.toUpperCase(), k]));
   S.codList = [...bc.entries()].map(([cod, rows]) => ({ cod, desc: rows[0].descricao || '', n: norm(cod + ' ' + (rows[0].descricao || '')) })).sort((a, b) => a.cod.localeCompare(b.cod));
   // Curva ABC pelo valor em estoque (80% / 95%)
   const tot = S.saldo.reduce((s, r) => s + Math.max(0, r.valor), 0); let acc = 0; S.abc = new Map();
@@ -396,6 +396,17 @@ function goAdd(key) {
   switchTab('add'); A.cod = row.cod; A.rows = S.byCod.get(row.cod) || [row];
   $('#aBusca').value = `${row.cod} · ${row.descricao}`; fillArmOptions(key); updateItemBox(); $('#aMsg').classList.add('hidden'); $('#aQtd').focus();
 }
+function buildCount(row, qtd, conf, data, just) {
+  const key = row.key, last = S.latest.get(key), now = new Date().toISOString(); let c, n;
+  if (last && last.status === 'ABERTA') {
+    n = nextN(last); if (!n) return { error: 'Esta linha já tem as 3 contagens. Use ✎ Editar na aba Contagens.' };
+    c = { ...last, ['c' + n]: qtd }; if (just) c.justificativa = just;
+  } else {
+    n = 1; c = { id: uuid(), key, filial: row.filial, cod: row.cod, descricao: row.descricao, armazem: row.armazem, data, conferente: conf, c1: qtd, c2: null, c3: null, saldo_snap: row.qtd, custo: row.custo, status: 'ABERTA', justificativa: just || '', rodada: last ? last.rodada + 1 : 1, criado_por: S.user, criado_em: now, conferido_em: null };
+  }
+  const d = diffOf(c); if (d === 0 || n === 3) { c.status = 'CONFERIDA'; c.conferido_em = now; }
+  return { c, n, d };
+}
 async function submitAdd(e) {
   e.preventDefault(); const msg = $('#aMsg'), btn = e.submitter;
   const key = $('#aArm').value, row = S.saldoByKey.get(key), conf = $('#aConf').value;
@@ -403,14 +414,8 @@ async function submitAdd(e) {
   if (!row) return setMsg(msg, 'Escolha o item (e o armazém) na lista de busca.', 'bad');
   if (!conf) return setMsg(msg, 'Selecione o conferente.', 'bad');
   if (!isFinite(qtd) || qtd < 0) return setMsg(msg, 'Informe uma quantidade válida.', 'bad');
-  const last = S.latest.get(key), now = new Date().toISOString(); let c, n;
-  if (last && last.status === 'ABERTA') {
-    n = nextN(last); if (!n) return setMsg(msg, 'Esta linha já tem as 3 contagens. Use ✎ Editar na aba Contagens.', 'bad');
-    c = { ...last, ['c' + n]: qtd }; if (just) c.justificativa = just;
-  } else {
-    n = 1; c = { id: uuid(), key, filial: row.filial, cod: row.cod, descricao: row.descricao, armazem: row.armazem, data: $('#aData').value || todayISO(), conferente: conf, c1: qtd, c2: null, c3: null, saldo_snap: row.qtd, custo: row.custo, status: 'ABERTA', justificativa: just, rodada: last ? last.rodada + 1 : 1, criado_por: S.user, criado_em: now, conferido_em: null };
-  }
-  const d = diffOf(c); if (d === 0 || n === 3) { c.status = 'CONFERIDA'; c.conferido_em = now; }
+  const built = buildCount(row, qtd, conf, $('#aData').value || todayISO(), just); if (built.error) return setMsg(msg, built.error, 'bad');
+  const { c, n, d } = built;
   btn.disabled = true;
   try { await persist([c]); } catch (er) { btn.disabled = false; return setMsg(msg, 'Erro ao salvar: ' + (er.message || er), 'bad'); }
   btn.disabled = false; lsSet('inv_last_conf', conf);
@@ -428,6 +433,146 @@ async function submitAdd(e) {
 function renderRecent() {
   $('#recentEmpty').classList.toggle('hidden', S.recent.length > 0);
   $('#recent').innerHTML = S.recent.map(({ c, n, s }) => `<li><span><b>${esc(c.cod)}</b> ${esc(c.descricao).slice(0, 38)}<br><small>arm. ${esc(c.armazem)} · ${n}ª = ${nfN.format(c['c' + n])}</small></span><span>${s ? `<span class="badge ${s}">${s}</span>` : ''}${c.status === 'CONFERIDA' ? ' 🔒' : ''}</span></li>`).join('');
+}
+
+
+/* ---------- LANÇAMENTO EM LOTE ---------- */
+const B = { rows: [] };
+const bNew = () => ({ cod: '', arm: '', qtd: '' });
+function bLoad() { B.rows = lsGet('inv_batch', []); while (B.rows.length < 10) B.rows.push(bNew()); }
+function bSave() { lsSet('inv_batch', B.rows.filter(r => r.cod || r.qtd)); }
+function bFind(cod) { cod = String(cod).trim(); if (!cod) return []; return S.byCod.get(cod) || S.byCod.get(S.codU.get(cod.toUpperCase())) || []; }
+function bAnalyze() {
+  const seen = new Set();
+  return B.rows.map(r => {
+    const cod = r.cod.trim(), qs = String(r.qtd).trim(); if (!cod && qs === '') return { empty: true };
+    const opts = bFind(cod), q = parseFloat(qs.replace(',', '.')), row = opts.length === 1 ? opts[0] : (opts.find(o => o.key === r.arm) || null);
+    const a = { opts, row, valid: false, kind: 'bad', text: '' };
+    if (!cod) a.text = 'Falta o código';
+    else if (!opts.length) a.text = 'Código não encontrado';
+    else if (!row) { a.text = 'Escolha o armazém'; a.kind = 'warn'; }
+    else if (qs === '' || !isFinite(q) || q < 0) { a.text = 'Falta a quantidade'; a.kind = 'warn'; }
+    else if (seen.has(row.key)) a.text = 'Repetido na lista';
+    else {
+      const last = S.latest.get(row.key);
+      if (last && last.status === 'ABERTA' && !nextN(last)) a.text = '3 contagens já lançadas';
+      else {
+        seen.add(row.key); a.valid = true; a.q = q; a.kind = 'ok'; a.text = 'OK';
+        if (last && last.status === 'ABERTA') { a.kind = 'info'; a.text = `${nextN(last)}ª contagem`; }
+        else if (last) { a.kind = 'info'; a.text = `Nova conferência (última ${fmtDate(last.data)})`; }
+      }
+    }
+    return a;
+  });
+}
+function armCell(r, a) {
+  if (!a.opts || !a.opts.length) return '';
+  if (a.opts.length === 1) return `${esc(a.opts[0].armazem)} <small>${esc(a.opts[0].arm_desc || '')}</small>`;
+  return `<select class="b-arm"><option value="">Selecione…</option>${a.opts.map(o => `<option value="${esc(o.key)}" ${o.key === r.arm ? 'selected' : ''}>${esc(o.armazem)}${o.arm_desc ? ' — ' + esc(o.arm_desc) : ''}${o.filial ? ' · fil. ' + esc(o.filial) : ''}</option>`).join('')}</select>`;
+}
+function bRowHtml(r, i, a) {
+  return `<tr data-i="${i}"><td class="n muted">${i + 1}</td><td><input class="b-cod mono" value="${esc(r.cod)}" autocomplete="off"></td><td class="b-desc desc">${esc(a.opts && a.opts.length ? a.opts[0].descricao : '')}</td><td class="b-armc">${armCell(r, a)}</td><td><input class="b-qtd" type="number" step="any" min="0" inputmode="decimal" value="${esc(r.qtd)}"></td><td class="b-st"></td><td class="act"><button type="button" class="btn sm ghost" data-del title="Remover linha">✕</button></td></tr>`;
+}
+function bRenderAll() { const an = bAnalyze(); $('#bBody').innerHTML = B.rows.map((r, i) => bRowHtml(r, i, an[i])).join(''); bRefreshStatus(); }
+function bAppend(n) {
+  const start = B.rows.length; for (let k = 0; k < n; k++) B.rows.push(bNew());
+  $('#bBody').insertAdjacentHTML('beforeend', B.rows.slice(start).map((r, k) => bRowHtml(r, start + k, { empty: true })).join(''));
+}
+function bRefreshRowCells(i) {
+  const tr = $(`#bBody tr[data-i="${i}"]`); if (!tr) return; const a = bAnalyze()[i], r = B.rows[i];
+  $('.b-desc', tr).textContent = a.opts && a.opts.length ? a.opts[0].descricao : ''; $('.b-armc', tr).innerHTML = armCell(r, a);
+}
+function bRefreshStatus() {
+  const an = bAnalyze(); let filled = 0, ok = 0, bad = 0;
+  an.forEach((a, i) => {
+    const tr = $(`#bBody tr[data-i="${i}"]`); if (!tr) return; const st = $('.b-st', tr);
+    if (a.empty) { st.innerHTML = ''; tr.classList.remove('inv'); return; }
+    filled++; a.valid ? ok++ : bad++;
+    st.innerHTML = `<span class="badge ${a.kind}">${esc(a.text)}</span>`; tr.classList.toggle('inv', !a.valid && a.kind === 'bad');
+  });
+  $('#bCount').textContent = filled;
+  $('#bInfo').innerHTML = `<b style="color:var(--ok)">${ok}</b> prontas${bad ? ` · <b style="color:var(--bad)">${bad}</b> precisam de ajuste` : ''}`;
+  $('#bSubmit').textContent = ok ? `Registrar ${ok} contagens` : 'Registrar lote'; $('#bSubmit').disabled = !ok;
+  return an;
+}
+function parsePasted(txt) {
+  const items = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+    let cols = l.split(/\t|;/); if (cols.length === 1) cols = l.split(/\s+/);
+    const q = (cols[1] || '').trim();
+    return { cod: (cols[0] || '').trim(), qtd: q.includes(',') ? q.replace(/\./g, '').replace(',', '.') : q, armRaw: (cols[2] || '').trim() };
+  });
+  if (items.length && isNaN(parseFloat(items[0].qtd)) && !bFind(items[0].cod).length) items.shift(); // cabeçalho
+  return items;
+}
+function bPaste(txt, start) {
+  const items = parsePasted(txt); if (!items.length) return toast('Nada para colar.');
+  while (B.rows.length < start + items.length + 1) B.rows.push(bNew());
+  items.forEach((it, k) => {
+    const r = B.rows[start + k]; r.cod = it.cod; r.qtd = it.qtd; r.arm = '';
+    if (it.armRaw) { const o = bFind(it.cod).find(x => x.armazem === normArm(it.armRaw)); if (o) r.arm = o.key; }
+  });
+  bRenderAll(); bSave(); toast(`${items.length} linhas adicionadas`);
+}
+async function bSubmit() {
+  const msg = $('#bMsg'), conf = $('#aConf').value, data = $('#aData').value || todayISO();
+  if (!conf) return setMsg(msg, 'Selecione o conferente no topo da página.', 'bad');
+  const an = bRefreshStatus(), todo = [];
+  an.forEach((a, i) => { if (a.valid) { const b = buildCount(a.row, a.q, conf, data, ''); if (!b.error) todo.push({ i, ...b }); } });
+  if (!todo.length) return setMsg(msg, 'Nenhuma linha pronta para registrar.', 'bad');
+  $('#bSubmit').disabled = true; setMsg(msg, `Gravando ${todo.length} contagens…`, 'info');
+  try { await persist(todo.map(t => t.c)); } catch (er) { $('#bSubmit').disabled = false; return setMsg(msg, 'Erro ao salvar: ' + (er.message || er), 'bad'); }
+  lsSet('inv_last_conf', conf);
+  const done = new Set(todo.map(t => t.i)); B.rows = B.rows.filter((_, i) => !done.has(i)); while (B.rows.length < 10) B.rows.push(bNew());
+  const ok = todo.filter(t => t.d === 0).length, open = todo.filter(t => t.c.status === 'ABERTA'), cd = todo.filter(t => t.c.status === 'CONFERIDA' && t.d !== 0);
+  const left = B.rows.filter(r => r.cod || r.qtd).length;
+  setMsg(msg, `✔ ${todo.length} contagens registradas: ${ok} corretas 🔒${open.length ? `, ${open.length} em conferência (divergentes)` : ''}${cd.length ? `, ${cd.length} fechadas com diferença` : ''}.${left ? ` ${left} linha(s) ficaram na lista para correção.` : ''}`, open.length || cd.length ? 'warn' : 'ok');
+  const bad = [...open, ...cd];
+  $('#bResult').innerHTML = bad.length ? `<h3>Divergências deste lote</h3><table class="mini"><thead><tr><th>Código</th><th>Descrição</th><th>Arm.</th><th class="n">Contado</th><th class="n">Sistema</th><th class="n">Dif.</th><th>Situação</th></tr></thead><tbody>${bad.map(t => `<tr><td class="mono">${esc(t.c.cod)}</td><td>${esc(t.c.descricao)}</td><td>${esc(t.c.armazem)}</td><td class="n">${nfN.format(considered(t.c))}</td><td class="n">${nfN.format(t.c.saldo_snap)}</td><td class="n"><b style="color:${t.d < 0 ? 'var(--bad)' : '#8a5a00'}">${t.d > 0 ? '+' : ''}${nfN.format(t.d)}</b></td><td><span class="badge ${t.c.status === 'ABERTA' ? 'open' : 'warn'}">${t.c.status === 'ABERTA' ? 'RECONTAR (' + (t.n + 1) + 'ª)' : 'FECHADA'}</span></td></tr>`).join('')}</tbody></table>${open.length ? '<p><button type="button" class="btn sm" id="bGoOpen">Ver itens em conferência</button></p>' : ''}` : '';
+  const go = $('#bGoOpen'); if (go) go.onclick = () => { $('#fSit').value = 'ABERTA'; $('#fBusca').value = ''; S.listLimit = 200; renderList(); switchTab('list'); };
+  bRenderAll(); bSave(); renderAll(false);
+}
+function bindBatch() {
+  const bb = $('#bBody');
+  bb.addEventListener('input', e => {
+    const tr = e.target.closest('tr'); if (!tr) return; const i = +tr.dataset.i, r = B.rows[i], t = e.target;
+    if (t.classList.contains('b-cod')) { r.cod = t.value; r.arm = ''; bRefreshRowCells(i); if (i === B.rows.length - 1 && r.cod) bAppend(5); }
+    else if (t.classList.contains('b-qtd')) r.qtd = t.value;
+    else if (t.classList.contains('b-arm')) r.arm = t.value;
+    bRefreshStatus(); bSave();
+  });
+  bb.addEventListener('keydown', e => {
+    const t = e.target, tr = t.closest('tr'); if (!tr) return; const i = +tr.dataset.i, f = el => { if (el) { el.focus(); if (el.select) el.select(); } };
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (t.classList.contains('b-cod')) { const sel = $('.b-arm', tr); f(sel && !sel.value ? sel : $('.b-qtd', tr)); }
+      else if (t.classList.contains('b-arm')) f($('.b-qtd', tr));
+      else { if (i >= B.rows.length - 1) bAppend(5); f($(`#bBody tr[data-i="${i + 1}"] .b-cod`)); }
+    } else if (t.classList.contains('b-cod') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); f($(`#bBody tr[data-i="${i + (e.key === 'ArrowDown' ? 1 : -1)}"] .b-cod`)); }
+  });
+  bb.addEventListener('paste', e => {
+    const tr = e.target.closest('tr'); if (!tr) return; const txt = (e.clipboardData || window.clipboardData).getData('text');
+    if (!/[\n\t;]/.test(txt.trim())) return; e.preventDefault(); bPaste(txt, +tr.dataset.i);
+  });
+  bb.addEventListener('click', e => {
+    const d = e.target.closest('[data-del]'); if (!d) return; const i = +d.closest('tr').dataset.i;
+    B.rows.splice(i, 1); while (B.rows.length < 10) B.rows.push(bNew()); bRenderAll(); bSave();
+  });
+  $('#bMore').onclick = () => bAppend(10);
+  $('#bClear').onclick = () => { if (B.rows.some(r => r.cod || r.qtd) && !confirm('Limpar toda a lista do lote?')) return; B.rows = []; bLoadEmpty(); };
+  $('#bSubmit').onclick = bSubmit;
+  $('#bPasteBtn').onclick = () => { $('#pasteTxt').value = ''; $('#dlgPaste').showModal(); $('#pasteTxt').focus(); };
+  $('#dlgPaste').addEventListener('click', e => { if (e.target.closest('[data-close]')) $('#dlgPaste').close(); });
+  $('#pasteOk').onclick = () => {
+    let start = B.rows.length; while (start > 0 && !B.rows[start - 1].cod && !B.rows[start - 1].qtd) start--;
+    bPaste($('#pasteTxt').value, start); $('#dlgPaste').close();
+  };
+}
+function bLoadEmpty() { while (B.rows.length < 10) B.rows.push(bNew()); bRenderAll(); bSave(); $('#bResult').innerHTML = ''; $('#bMsg').classList.add('hidden'); }
+function setMode(m) {
+  lsSet('inv_mode', m);
+  $$('.modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#modeOne').classList.toggle('hidden', m !== 'one'); $('#modeBatch').classList.toggle('hidden', m !== 'batch'); $('#blindSw').classList.toggle('hidden', m === 'batch');
+  if (m === 'batch') { bRenderAll(); const f = $('#bBody .b-cod'); if (f && !B.rows.some(r => r.cod)) f.focus(); } else $('#aBusca').focus();
 }
 
 /* ---------- IMPORTAÇÕES ---------- */
@@ -532,7 +677,7 @@ function switchTab(t) {
   $$('.tab').forEach(b => { const on = b.dataset.tab === t; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
   $$('.view').forEach(v => v.classList.toggle('hidden', v.id !== 'view-' + t));
   history.replaceState(null, '', '#' + t);
-  if (t === 'add') { if (!$('#aData').value) $('#aData').value = todayISO(); renderRecent(); updateItemBox(); }
+  if (t === 'add') { if (!$('#aData').value) $('#aData').value = todayISO(); renderRecent(); updateItemBox(); setMode(lsGet('inv_mode', 'one')); }
   if (t === 'dash') renderDash();
 }
 
@@ -572,6 +717,8 @@ function bind() {
   $('#aArm').onchange = () => { updateItemBox(); if ($('#aArm').value) $('#aQtd').focus(); };
   $('#aCega').onchange = () => { const k = $('#aArm').value; fillArmOptions(k); updateItemBox(); };
   $('#addForm').onsubmit = submitAdd;
+  $$('.modes button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+  bLoad(); bindBatch();
 }
 
 async function start() {

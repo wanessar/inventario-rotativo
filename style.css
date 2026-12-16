@@ -180,3 +180,23 @@ dialog[open]{display:flex;flex-direction:column}
   .btn.big{width:100%}
 }
 @media print{.top,.tabs,.filters,.btn{display:none!important}}
+
+/* ---------- lançamento em lote ---------- */
+.seg.modes button{padding:7px 16px;font-size:13px}
+.common{margin-bottom:14px;padding:14px 18px}
+.row3{display:grid;grid-template-columns:1fr 1fr auto;gap:14px;align-items:end}
+.row3 .switch{padding-bottom:10px}
+.batch-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.batch-tools{display:flex;gap:8px;flex-wrap:wrap}
+.hint{margin:6px 0 12px;font-size:13px}
+.tablewrap.batch{max-height:62vh;box-shadow:none;border:1.5px solid var(--line);margin-bottom:14px}
+.batch .grid td{padding:5px 8px}
+.batch input,.batch select{padding:7px 9px;border-radius:8px}
+.batch .b-cod{min-width:150px} .batch .b-qtd{min-width:110px;text-align:right}
+.batch td.desc{max-width:340px}
+.batch tr.inv td{background:#fff5f4}
+.badge.ok{background:var(--ok-bg);color:var(--ok)} .badge.bad{background:var(--bad-bg);color:var(--bad)}
+.badge.warn{background:var(--warn-bg);color:#8a5a00} .badge.info{background:#e6eefb;color:var(--navy-l)}
+#bResult{margin-top:12px} #bResult table{margin-top:8px}
+dialog textarea{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+@media(max-width:820px){.row3{grid-template-columns:1fr 1fr}.row3 .switch{grid-column:1/-1;padding:0}}

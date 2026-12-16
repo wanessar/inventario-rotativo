@@ -92,42 +92,64 @@
 
     <!-- ================= 3. LANÇAR ================= -->
     <section id="view-add" class="view hidden">
-      <div class="bar"><h2>Lançar contagem</h2></div>
-      <div class="add-grid">
-        <form id="addForm" class="card" autocomplete="off">
-          <div class="row2">
-            <label>Conferente<select id="aConf" required></select></label>
-            <label>Data da contagem<input type="date" id="aData" required></label>
-          </div>
+      <div class="bar">
+        <h2>Lançar contagem</h2>
+        <div class="seg modes"><button type="button" data-mode="one" class="on">Item a item</button><button type="button" data-mode="batch">Em lote</button></div>
+      </div>
 
+      <div class="card common">
+        <div class="row3">
+          <label>Conferente<select id="aConf"></select></label>
+          <label>Data da contagem<input type="date" id="aData"></label>
+          <label class="switch" id="blindSw"><input type="checkbox" id="aCega" checked><span></span> Contagem cega <small>(esconde o saldo)</small></label>
+        </div>
+      </div>
+
+      <!-- ===== item a item ===== -->
+      <div id="modeOne" class="add-grid">
+        <form id="addForm" class="card" autocomplete="off">
           <label class="acwrap">Código ou descrição do item
             <input type="text" id="aBusca" placeholder="Digite ou bipe o código…" inputmode="search" autocomplete="off">
             <ul id="aSug" class="sug hidden"></ul>
           </label>
-
           <div id="aItem" class="itembox hidden"></div>
-
           <div class="row2">
             <label>Armazém<select id="aArm" required></select></label>
             <label><span id="aQtdLbl">1ª contagem · Quantidade</span>
               <input type="number" id="aQtd" step="any" min="0" inputmode="decimal" required></label>
           </div>
-
           <label>Justificativa <small>(opcional)</small>
             <input type="text" id="aJust" placeholder="Ex.: material em trânsito, lançamento pendente…"></label>
-
-          <div class="row-actions">
-            <label class="switch"><input type="checkbox" id="aCega" checked><span></span> Contagem cega <small>(esconde o saldo até gravar)</small></label>
-            <button class="btn primary big" type="submit">Registrar contagem</button>
-          </div>
+          <div class="row-actions"><span></span><button class="btn primary big" type="submit">Registrar contagem</button></div>
           <div id="aMsg" class="msg hidden"></div>
         </form>
-
         <aside class="card">
           <h3>Últimos lançamentos desta sessão</h3>
           <ul id="recent" class="recent"></ul>
           <div id="recentEmpty" class="muted">Nada lançado ainda.</div>
         </aside>
+      </div>
+
+      <!-- ===== em lote ===== -->
+      <div id="modeBatch" class="card hidden">
+        <div class="batch-head">
+          <div><b id="bCount">0</b> linhas preenchidas · <span id="bInfo"></span></div>
+          <div class="batch-tools">
+            <button type="button" class="btn sm" id="bPasteBtn">📋 Colar do Excel</button>
+            <button type="button" class="btn sm" id="bMore">+ 10 linhas</button>
+            <button type="button" class="btn sm danger" id="bClear">Limpar lista</button>
+          </div>
+        </div>
+        <p class="muted hint">Digite ou bipe o <b>código</b> e dê <b>Enter</b> → vai para a quantidade → <b>Enter</b> abre a próxima linha. Também dá para <b>colar do Excel</b> (colunas: código, quantidade e, se precisar, armazém). A lista fica salva até você registrar.</p>
+        <div class="tablewrap batch">
+          <table class="grid" id="bTbl">
+            <thead><tr><th>#</th><th>Código</th><th>Descrição</th><th>Armazém</th><th>Quantidade</th><th>Situação</th><th></th></tr></thead>
+            <tbody id="bBody"></tbody>
+          </table>
+        </div>
+        <div class="row-actions"><span class="muted">Linhas com problema ficam na lista para você corrigir.</span><button type="button" class="btn primary big" id="bSubmit" disabled>Registrar lote</button></div>
+        <div id="bMsg" class="msg hidden"></div>
+        <div id="bResult"></div>
       </div>
     </section>
   </main>
@@ -172,6 +194,13 @@
     </section>
   </div>
   <div class="dlg-foot"><button class="btn primary" id="btnSaveSet">Salvar configurações</button></div>
+</dialog>
+
+<dialog id="dlgPaste">
+  <div class="dlg-head"><h3>Colar do Excel</h3><button class="btn ghost icon" data-close>✕</button></div>
+  <div class="dlg-body"><section><p class="muted">Cole as linhas copiadas do Excel: <b>código</b> e <b>quantidade</b> (e, opcionalmente, o <b>armazém</b> numa terceira coluna).</p>
+    <textarea id="pasteTxt" rows="10" placeholder="040700000&#9;2&#10;040800000&#9;3&#10;040600000&#9;17"></textarea></section></div>
+  <div class="dlg-foot"><button class="btn primary" id="pasteOk">Adicionar à lista</button></div>
 </dialog>
 
 <div id="toast" class="toast hidden"></div>
