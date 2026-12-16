@@ -178,7 +178,7 @@ function renderDash() {
   const sc = S.saldo.filter(r => !arm || r.armazem === arm);
   const body = $('#dashBody');
   if (!S.saldo.length && !S.contagens.length) {
-    body.innerHTML = `<div class="card empty"><img src="assets/coruja.png" alt=""><h3>Bem-vindo!</h3><p>Comece em <b>⚙ Configurações</b>: importe o saldo do Protheus (Consulta Saldo Estoque) e, se quiser, as contagens da planilha antiga.</p></div>`; return;
+    body.innerHTML = `<div class="card empty"><img src="coruja.png" alt=""><h3>Bem-vindo!</h3><p>Comece em <b>⚙ Configurações</b>: importe o saldo do Protheus (Consulta Saldo Estoque) e, se quiser, as contagens da planilha antiga.</p></div>`; return;
   }
   const skuCad = new Set(sc.map(r => r.cod)).size, skuCont = new Set(lat.map(c => c.cod)).size;
   const st = c => statusOf(c);
