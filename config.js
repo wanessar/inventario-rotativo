@@ -13,5 +13,5 @@
 ------------------------------------------------------------------- */
 window.APP_CONFIG = {
   SUPABASE_URL: "https://ygpihyffrlmnelzqxkht.supabase.co",
-  SUPABASE_ANON_KEY: "sb_publishable_cole_a_chave_inteira_aqui"
+  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlncGloeWZmcmxtbmVsenF4a2h0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczOTI4ODYsImV4cCI6MjExMjk2ODg4Nn0.1UneIEd77FXkZyhcywkXbaXSkQxBlrfBS_VEwu7pRSA"
 };
