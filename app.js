@@ -121,7 +121,7 @@ function reindex() {
 /* ---------- carga ---------- */
 async function loadAll() {
   const d = await DB.load();
-  S.saldo = d.saldo.map(r => ({ ...r, qtd: Number(r.qtd), valor: Number(r.valor), custo: Number(r.custo) }));
+  S.saldo = d.saldo.map(r => { const q = Number(r.qtd), cu = Number(r.custo), v = Number(r.valor); return { ...r, qtd: q, custo: cu, valor: v || (q > 0 ? q * cu : 0) }; });
   S.contagens = d.contagens.map(c => ({ ...c, c1: num(c.c1), c2: num(c.c2), c3: num(c.c3), saldo_snap: Number(c.saldo_snap), custo: Number(c.custo), rodada: Number(c.rodada) || 1, data: String(c.data).slice(0, 10) }));
   S.config = { ...DEFAULT_CFG, ...(d.config || {}) };
   reindex(); renderAll();
@@ -174,7 +174,7 @@ let topMode = 'qtd';
 function renderDash() {
   const per = $('#dPeriodo').value, arm = $('#dArm').value;
   const cs = S.contagens.filter(c => (!per || c.data.startsWith(per)) && (!arm || c.armazem === arm));
-  const lat = [...latestMap(cs).values()];
+  const latM = latestMap(cs), lat = [...latM.values()];
   const sc = S.saldo.filter(r => !arm || r.armazem === arm);
   const body = $('#dashBody');
   if (!S.saldo.length && !S.contagens.length) {
@@ -191,7 +191,8 @@ function renderDash() {
   const abertas = lat.filter(c => c.status === 'ABERTA');
   const cob = skuCad ? skuCont / skuCad : 0;
   const armsCont = new Set(cs.map(c => c.armazem)).size;
-  const kpi = (l, v, cls = '', extra = '') => `<div class="kpi ${cls}"><small>${l}</small><b title="${esc(v)}">${v}</b>${extra}</div>`;
+  const KID = { 'SKUs cadastrados': 'cad', 'SKUs contados': 'cont', 'Cobertura de inventário': 'cob', 'Acuracidade geral': 'acur', 'Itens corretos': 'ok', 'Itens c/ divergência': 'div', 'Unid. cadastradas': 'unidcad', 'Unid. contadas': 'unidcont', 'Itens faltando': 'falt', 'Itens sobrando': 'sobr', 'Valor em estoque': 'valest', 'Valor contado': 'valcont', 'Divergência líquida': 'valdiv', 'Conferências': 'conf' };
+  const kpi = (l, v, cls = '', extra = '') => `<button type="button" class="kpi ${cls}" data-kpi="${KID[l]}" title="Clique para ver a lista"><small>${l}</small><b>${v}</b>${extra}</button>`;
 
   // por armazém
   const byArm = new Map();
@@ -200,20 +201,22 @@ function renderDash() {
   const armRows = [...new Set([...byArm.keys()])].sort().map(a => {
     const x = byArm.get(a), cad = cadArm.get(a) || 0, ac = x.n ? x.ok / x.n : 0;
     const desc = (S.saldo.find(r => r.armazem === a) || {}).arm_desc || '';
-    return `<tr><td><b>${esc(a)}</b> <small>${esc(desc)}</small></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(ac, true)}</td><td class="n">${nf0.format(cad)}</td><td>${pbar(cad ? Math.min(1, x.n / cad) : 0)}</td></tr>`;
+    return `<tr class="click" data-kpi="arm:${esc(a)}"><td><b>${esc(a)}</b> <small>${esc(desc)}</small></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(ac, true)}</td><td class="n">${nf0.format(cad)}</td><td>${pbar(cad ? Math.min(1, x.n / cad) : 0)}</td></tr>`;
   }).join('');
 
   // por conferente
   const byC = new Map();
   lat.forEach(c => { const k = c.conferente || '—'; if (!byC.has(k)) byC.set(k, { n: 0, ok: 0 }); const a = byC.get(k); a.n++; if (st(c) === 'CORRETO') a.ok++; });
-  const confRows = [...byC.entries()].sort((a, b) => b[1].n - a[1].n).map(([k, x]) => `<tr><td><b>${esc(k)}</b></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(x.n ? x.ok / x.n : 0, true)}</td></tr>`).join('');
+  const confRows = [...byC.entries()].sort((a, b) => b[1].n - a[1].n).map(([k, x]) => `<tr class="click" data-kpi="conf:${esc(k)}"><td><b>${esc(k)}</b></td><td class="n">${nf0.format(x.n)}</td><td class="n">${nf0.format(x.ok)}</td><td>${pbar(x.n ? x.ok / x.n : 0, true)}</td></tr>`).join('');
 
   // ABC
-  const latKeys = new Set(lat.map(c => c.key));
+  const latKeys = new Set(lat.map(c => c.key)), contCods = new Set(lat.map(c => c.cod));
+  const totVal = sc.reduce((t, r) => t + r.valor, 0);
   const abcRows = ['A', 'B', 'C'].map(k => {
     const keys = sc.filter(r => S.abc.get(r.key) === k), done = keys.filter(r => latKeys.has(r.key)).length;
-    const v = keys.reduce((s, r) => s + r.valor, 0);
-    return `<tr><td><span class="abc ${k}">${k}</span></td><td class="n">${nf0.format(keys.length)}</td><td class="n">${nf0.format(done)}</td><td>${pbar(keys.length ? done / keys.length : 0)}</td><td class="n">${nfBRL0.format(v)}</td></tr>`;
+    const v = keys.reduce((t, r) => t + r.valor, 0), lc = lat.filter(c => S.abc.get(c.key) === k);
+    const vc = lc.reduce((t, c) => t + (considered(c) || 0) * c.custo, 0), vd = lc.reduce((t, c) => t + (diffOf(c) || 0) * c.custo, 0);
+    return `<tr class="click" data-kpi="abc:${k}"><td><span class="abc ${k}">${k}</span></td><td class="n">${nf0.format(keys.length)}</td><td class="n">${nf0.format(done)}</td><td>${pbar(keys.length ? done / keys.length : 0)}</td><td class="n">${nfBRL0.format(v)}</td><td class="n">${pct(totVal ? v / totVal : 0)}</td><td class="n">${nfBRL0.format(vc)}</td><td class="n" style="color:${vd < 0 ? 'var(--bad)' : 'inherit'}">${nfBRL0.format(vd)}</td></tr>`;
   }).join('');
 
   // top divergências
@@ -229,6 +232,24 @@ function renderDash() {
 
   const pend = abertas.sort((a, b) => a.data.localeCompare(b.data)).slice(0, 8).map(c => `<tr><td class="mono">${esc(c.cod)}</td><td>${esc(c.descricao)}</td><td>${esc(c.armazem)}</td><td class="n"><button class="btn sm" data-recount="${esc(c.key)}">${nextN(c)}ª</button></td></tr>`).join('');
 
+  // gráficos
+  const closedN = lat.filter(c => c.status === 'CONFERIDA').length;
+  const legend = (items, tot) => `<ul class="lg">${items.map(i => `<li><button type="button" data-kpi="${i.k}"><i style="background:${i.color}"></i><span>${i.label}</span><b>${nf0.format(i.v)}</b><small>${pct(tot ? i.v / tot : 0)}</small></button></li>`).join('')}</ul>`;
+  const d1 = [{ label: 'Corretos', v: corretos, color: 'var(--ok)', k: 'ok' }, { label: 'Faltando', v: falt.length, color: 'var(--bad)', k: 'falt' }, { label: 'Sobrando', v: sobr.length, color: 'var(--yellow)', k: 'sobr' }];
+  const d2 = [{ label: 'SKUs contados', v: skuCont, color: 'var(--navy)', k: 'cont' }, { label: 'Ainda não contados', v: Math.max(0, skuCad - skuCont), color: '#c9d3e6', k: 'cob' }];
+  const d3 = [{ label: 'Conferidas 🔒', v: closedN, color: 'var(--navy)', k: 'closed' }, { label: 'Em conferência', v: abertas.length, color: 'var(--yellow)', k: 'open' }];
+  const armKeys = [...byArm.keys()].sort(), cmpMax = Math.max(1, ...armKeys.map(a => cadArm.get(a) || 0), ...armKeys.map(a => byArm.get(a).n));
+  const tone = p => p >= 0.95 ? 'var(--ok)' : p >= 0.85 ? 'var(--yellow)' : 'var(--bad)';
+  const accCols = armKeys.map(a => { const x = byArm.get(a), p = x.n ? x.ok / x.n : 0; return `<button type="button" class="col" data-kpi="arm:${esc(a)}" title="Arm. ${esc(a)}: ${pct(p)} (${x.ok} de ${x.n})"><b>${pct(p)}</b><div class="pair"><i style="height:${Math.max(2, p * 140)}px;background:${tone(p)}"></i></div><span>${esc(a)}</span></button>`; }).join('');
+  const cmpCols = armKeys.map(a => { const x = byArm.get(a), cad = cadArm.get(a) || 0; return `<button type="button" class="col" data-kpi="arm:${esc(a)}" title="Arm. ${esc(a)}: ${x.n} conferidos de ${cad} cadastrados"><b>${nf0.format(x.n)}<small>/${nf0.format(cad)}</small></b><div class="pair"><i style="height:${Math.max(2, cad / cmpMax * 140)}px;background:#c9d3e6"></i><i style="height:${Math.max(2, x.n / cmpMax * 140)}px;background:var(--navy)"></i></div><span>${esc(a)}</span></button>`; }).join('');
+  const chartsHtml = `
+    <div class="panel s4"><h3>Resultado das conferências</h3><div class="donutbox">${donut(d1, pct(acur), 'acurácia')}${legend(d1, corretos + diverg)}</div></div>
+    <div class="panel s4"><h3>Cobertura de inventário</h3><div class="donutbox">${donut(d2, pct(cob), 'cobertura')}${legend(d2, skuCad)}</div></div>
+    <div class="panel s4"><h3>Situação das linhas</h3><div class="donutbox">${donut(d3, nf0.format(lat.length), 'itens')}${legend(d3, lat.length)}</div></div>
+    <div class="panel s6"><h3>Acurácia por armazém <small><span style="color:var(--yellow-d)">╌╌</span> meta 95%</small></h3><div class="cols"><div class="goal" style="bottom:${18 + 0.95 * 140}px"></div>${accCols || '<span class="muted">Sem dados.</span>'}</div></div>
+    <div class="panel s6"><h3>Conferidos × cadastrados por armazém <small><span style="color:#c9d3e6">■</span> cadastrados &nbsp;<span style="color:var(--navy)">■</span> conferidos</small></h3><div class="cols">${cmpCols || '<span class="muted">Sem dados.</span>'}</div></div>`;
+  D = { sc, lat, latM, cs, latKeys, contCods };
+
   body.innerHTML = `
   <div class="kpis">
     ${kpi('SKUs cadastrados', nf0.format(skuCad))}
@@ -243,10 +264,11 @@ function renderDash() {
     ${kpi('Itens sobrando', nf0.format(sobr.length), 'y')}
     ${kpi('Valor em estoque', nfBRLc.format(valEst), '', `<em>${nfBRL0.format(valEst)}</em>`)}
     ${kpi('Valor contado', nfBRLc.format(valCont), 'b', `<em>${pct(valEst ? valCont / valEst : 0)} do estoque</em>`)}
-    ${kpi('Divergência líquida', nfBRLc.format(valDiv), valDiv < 0 ? 'bad' : 'y')}
+    ${kpi('Divergência líquida', nfBRL0.format(valDiv), valDiv < 0 ? 'bad' : 'y')}
     ${kpi('Conferências', nf0.format(cs.length), '', `<em>${armsCont} armazém(ns) contado(s)</em>`)}
   </div>
   <div class="panels">
+    ${chartsHtml}
     <div class="panel s8"><h3>Acurácia e volume por armazém</h3>
       <table class="mini"><thead><tr><th>Armazém</th><th class="n">Conferidos</th><th class="n">Corretos</th><th>Acurácia</th><th class="n">Cadastrados</th><th>Cobertura</th></tr></thead><tbody>${armRows || '<tr><td colspan="6" class="muted">Sem contagens no período.</td></tr>'}</tbody></table></div>
     <div class="panel s4"><h3>Aguardando recontagem <span class="badge open">${abertas.length}</span></h3>
@@ -254,8 +276,8 @@ function renderDash() {
       ${abertas.length > 8 ? `<p class="muted">+ ${abertas.length - 8} na aba Contagens (filtro “Em conferência”).</p>` : ''}</div>
     <div class="panel s6"><h3>Produtividade e acurácia por conferente</h3>
       <table class="mini"><thead><tr><th>Conferente</th><th class="n">Itens</th><th class="n">Corretos</th><th>Acurácia</th></tr></thead><tbody>${confRows || '<tr><td colspan="4" class="muted">—</td></tr>'}</tbody></table></div>
-    <div class="panel s6"><h3>Cobertura por curva ABC</h3>
-      <table class="mini"><thead><tr><th>Classe</th><th class="n">Itens</th><th class="n">Contados</th><th>Cobertura</th><th class="n">Valor</th></tr></thead><tbody>${abcRows}</tbody></table></div>
+    <div class="panel s6"><h3>Curva ABC — cobertura e valores</h3>
+      <table class="mini"><thead><tr><th>Classe</th><th class="n">Itens</th><th class="n">Contados</th><th>Cobertura</th><th class="n">Valor em estoque</th><th class="n">% valor</th><th class="n">Valor contado</th><th class="n">Diverg. R$</th></tr></thead><tbody>${abcRows}</tbody></table></div>
     <div class="panel s7"><h3>Top 10 divergências
       <span class="seg"><button data-top="qtd" class="${topMode === 'qtd' ? 'on' : ''}">Qtd</button><button data-top="val" class="${topMode === 'val' ? 'on' : ''}">R$</button></span></h3>
       <table class="mini"><thead><tr><th>Código</th><th>Descrição</th><th>Arm.</th><th class="n">Sistema</th><th class="n">Contado</th><th class="n">Dif.</th><th class="n">R$</th></tr></thead><tbody>${topRows || '<tr><td colspan="7" class="muted">Nenhuma divergência 🎉</td></tr>'}</tbody></table></div>
@@ -263,6 +285,80 @@ function renderDash() {
       <div class="bars">${dayBars || '<span class="muted">Sem dados.</span>'}</div></div>
   </div>`;
 }
+
+function donut(parts, big, sub) {
+  const tot = parts.reduce((t, p) => t + p.v, 0); let off = 25;
+  const arcs = tot ? parts.filter(p => p.v > 0).map(p => { const l = p.v / tot * 100; const e = `<circle r="15.9155" cx="21" cy="21" fill="none" stroke-width="6" style="stroke:${p.color}" stroke-dasharray="${l} ${100 - l}" stroke-dashoffset="${off}"><title>${esc(p.label)}: ${nf0.format(p.v)}</title></circle>`; off -= l; return e; }).join('') : '';
+  return `<svg class="donut" viewBox="0 0 42 42" role="img"><circle r="15.9155" cx="21" cy="21" fill="none" stroke-width="6" style="stroke:var(--line)"/>${arcs}<text x="21" y="21.6" text-anchor="middle" class="dn-big">${esc(big)}</text><text x="21" y="26.4" text-anchor="middle" class="dn-sub">${esc(sub)}</text></svg>`;
+}
+
+/* ---------- DRILL-DOWN (cartões e gráficos clicáveis) ---------- */
+let D = null; const DR = { title: '', type: 'cnt', rows: [], limit: 300 };
+const sortBy = (arr, f) => [...arr].sort((a, b) => f(b) - f(a));
+function drillDef(kind) {
+  const L = D.lat, sv = statusOf, isDiv = c => ['FALTANDO', 'SOBRANDO'].includes(sv(c));
+  const impact = c => Math.abs((diffOf(c) || 0) * c.custo), divL = L.filter(isDiv);
+  if (kind.startsWith('abc:')) { const k = kind.slice(4); return [`Curva ${k} — itens e valores`, 'saldo', sortBy(D.sc.filter(r => S.abc.get(r.key) === k), r => r.valor)]; }
+  if (kind.startsWith('arm:')) { const a = kind.slice(4); return [`Armazém ${a} — itens conferidos`, 'cnt', L.filter(c => c.armazem === a)]; }
+  if (kind.startsWith('conf:')) { const a = kind.slice(5); return [`Conferente ${a} — itens conferidos`, 'cnt', L.filter(c => (c.conferente || '—') === a)]; }
+  return ({
+    cad: ['SKUs cadastrados', 'saldo', D.sc],
+    cont: ['SKUs contados', 'cnt', L],
+    cob: ['Itens ainda não contados (cobertura)', 'saldo', sortBy(D.sc.filter(r => !D.contCods.has(r.cod)), r => r.valor)],
+    acur: ['Itens conferidos — divergentes primeiro', 'cnt', [...L].filter(c => sv(c)).sort((a, b) => isDiv(b) - isDiv(a) || impact(b) - impact(a))],
+    ok: ['Itens corretos', 'cnt', L.filter(c => sv(c) === 'CORRETO')],
+    div: ['Itens com divergência', 'cnt', sortBy(divL, impact)],
+    falt: ['Itens faltando', 'cnt', sortBy(L.filter(c => sv(c) === 'FALTANDO'), impact)],
+    sobr: ['Itens sobrando', 'cnt', sortBy(L.filter(c => sv(c) === 'SOBRANDO'), impact)],
+    unidcad: ['Unidades cadastradas — maiores saldos', 'saldo', sortBy(D.sc, r => r.qtd)],
+    unidcont: ['Unidades contadas — maiores quantidades', 'cnt', sortBy(L, c => considered(c) || 0)],
+    valest: ['Valor em estoque — maiores valores', 'saldo', sortBy(D.sc, r => r.valor)],
+    valcont: ['Valor contado — maiores valores', 'cnt', sortBy(L, c => (considered(c) || 0) * c.custo)],
+    valdiv: ['Divergência líquida — maiores impactos', 'cnt', sortBy(divL, impact)],
+    conf: ['Todas as conferências do período', 'cnt', [...D.cs].sort((a, b) => b.data.localeCompare(a.data))],
+    closed: ['Linhas conferidas 🔒', 'cnt', L.filter(c => c.status === 'CONFERIDA')],
+    open: ['Em conferência (aguardando recontagem)', 'cnt', L.filter(c => c.status === 'ABERTA')]
+  })[kind];
+}
+function buildDrillDialog() {
+  const d = document.createElement('dialog'); d.id = 'dlgDrill'; d.className = 'wide';
+  d.innerHTML = `<div class="dlg-head"><h3 id="dTitle"></h3><button type="button" class="btn ghost icon" data-close>✕</button></div>
+    <div class="dlg-body"><div class="drill-tools"><input type="search" id="dSearch" placeholder="Filtrar por código ou descrição…"><span id="dCount" class="muted"></span><button type="button" class="btn sm" id="dExport">⬇ Exportar Excel</button></div>
+    <div class="tablewrap"><table class="grid"><thead id="dHead"></thead><tbody id="dBody"></tbody></table></div><div class="more"><button type="button" class="btn hidden" id="dMore"></button></div></div>`;
+  document.body.appendChild(d);
+  d.addEventListener('click', e => { if (e.target.closest('[data-close]')) d.close(); });
+  $('#dSearch').addEventListener('input', () => { DR.limit = 300; drillRender(); });
+  $('#dMore').onclick = () => { DR.limit += 500; drillRender(); };
+  $('#dExport').onclick = drillExport;
+}
+function openDrill(kind) {
+  if (!D) return; const def = drillDef(kind); if (!def) return;
+  [DR.title, DR.type, DR.rows] = def; DR.limit = 300; $('#dSearch').value = ''; $('#dTitle').textContent = DR.title; drillRender(); $('#dlgDrill').showModal();
+}
+function drillFiltered() { const q = norm($('#dSearch').value.trim()); return q ? DR.rows.filter(r => norm(r.cod + ' ' + r.descricao).includes(q)) : DR.rows; }
+const stBadge = c => { const s = statusOf(c); return (s ? `<span class="badge ${s}">${s}</span>` : '') + (c.status === 'ABERTA' ? ' <span class="badge open">EM CONFERÊNCIA</span>' : ' 🔒'); };
+function drillRender() {
+  const all = drillFiltered(), rows = all.slice(0, DR.limit), cnt = DR.type === 'cnt';
+  $('#dHead').innerHTML = cnt
+    ? '<tr><th>Código</th><th>Descrição</th><th>Arm.</th><th>Data</th><th>Conferente</th><th class="n">Contado</th><th class="n">Sistema</th><th class="n">Dif.</th><th class="n">Dif. R$</th><th>Status</th></tr>'
+    : '<tr><th>Código</th><th>Descrição</th><th>Arm.</th><th>Filial</th><th class="n">Saldo</th><th class="n">Valor</th><th>Curva</th><th>Situação</th></tr>';
+  $('#dBody').innerHTML = rows.map(r => {
+    if (cnt) { const d = diffOf(r); return `<tr><td class="mono">${esc(r.cod)}</td><td class="desc" title="${esc(r.descricao)}">${esc(r.descricao)}</td><td>${esc(r.armazem)}</td><td>${fmtDate(r.data)}</td><td>${esc(r.conferente)}</td><td class="n"><b>${nfN.format(considered(r) ?? 0)}</b></td><td class="n">${nfN.format(r.saldo_snap)}</td><td class="n diff ${d < 0 ? 'neg' : d > 0 ? 'pos' : ''}">${d === null ? '' : (d > 0 ? '+' : '') + nfN.format(d)}</td><td class="n">${nfBRL.format((d || 0) * r.custo)}</td><td>${stBadge(r)}</td></tr>`; }
+    const l = D.latM.get(r.key), k = S.abc.get(r.key) || 'C';
+    return `<tr><td class="mono">${esc(r.cod)}</td><td class="desc" title="${esc(r.descricao)}">${esc(r.descricao)}</td><td>${esc(r.armazem)}</td><td>${esc(r.filial)}</td><td class="n">${nfN.format(r.qtd)}</td><td class="n">${nfBRL.format(r.valor)}</td><td><span class="abc ${k}">${k}</span></td><td>${l ? stBadge(l) : '<span class="muted">Não contado</span>'}</td></tr>`;
+  }).join('') || `<tr><td colspan="10" class="empty">Nenhum item.</td></tr>`;
+  const sum = cnt ? `Dif. líquida: <b>${nfBRL.format(all.reduce((t, c) => t + (diffOf(c) || 0) * c.custo, 0))}</b>` : `${new Set(all.map(r => r.cod)).size} SKUs · saldo <b>${nf0.format(all.reduce((t, r) => t + r.qtd, 0))}</b> · valor <b>${nfBRL0.format(all.reduce((t, r) => t + r.valor, 0))}</b>`;
+  $('#dCount').innerHTML = `<b>${nf0.format(all.length)}</b> ${cnt ? 'linhas' : 'linhas (código × armazém)'} · ${sum}`;
+  $('#dMore').classList.toggle('hidden', all.length <= DR.limit); $('#dMore').textContent = `Mostrar mais (${nf0.format(all.length - DR.limit)} restantes)`;
+}
+function drillExport() {
+  const all = drillFiltered(), cnt = DR.type === 'cnt';
+  const data = all.map(r => cnt ? { 'CÓDIGO': r.cod, 'DESCRIÇÃO': r.descricao, 'ARMAZÉM': r.armazem, 'DATA': fmtDate(r.data), 'CONFERENTE': r.conferente, 'CONTADO': considered(r), 'SISTEMA': r.saldo_snap, 'DIFERENÇA': diffOf(r), 'DIF. R$': round((diffOf(r) || 0) * r.custo, 2), 'STATUS': statusOf(r), 'SITUAÇÃO': r.status }
+    : { 'CÓDIGO': r.cod, 'DESCRIÇÃO': r.descricao, 'ARMAZÉM': r.armazem, 'FILIAL': r.filial, 'SALDO': r.qtd, 'VALOR': r.valor, 'CURVA': S.abc.get(r.key) || 'C', 'SITUAÇÃO': D.latM.get(r.key) ? 'Contado' : 'Não contado' });
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), 'LISTA');
+  XLSX.writeFile(wb, `${norm(DR.title).replace(/[^\w ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 50)}_${todayISO()}.xlsx`);
+}
+
 function pbar(p, tone = false) {
   const cls = tone ? (p >= 0.95 ? 'ok' : p >= 0.85 ? 'mid' : 'low') : '';
   return `<div class="pbar ${cls}"><span><i style="width:${Math.min(100, p * 100)}%"></i></span><b>${pct(p)}</b></div>`;
@@ -271,7 +367,7 @@ function pbar(p, tone = false) {
 /* ---------- LISTA DE CONTAGENS ---------- */
 function filteredList() {
   const q = norm($('#fBusca').value.trim()), arm = $('#fArm').value, conf = $('#fConf').value, st = $('#fStatus').value, sit = $('#fSit').value, mes = $('#fMes').value;
-  return S.contagens.filter(c => (!arm || c.armazem === arm) && (!conf || c.conferente === conf) && (!st || statusOf(c) === st) && (!sit || c.status === sit) && (!mes || c.data.startsWith(mes)) &&
+  return S.contagens.filter(c => (!arm || c.armazem === arm) && (!conf || c.conferente === conf) && (!st || (st === 'DIVERGENTE' ? ['FALTANDO', 'SOBRANDO'].includes(statusOf(c)) : statusOf(c) === st)) && (!sit || c.status === sit) && (!mes || c.data.startsWith(mes)) &&
     (!q || norm(c.cod + ' ' + c.descricao).includes(q))).sort((a, b) => b.data.localeCompare(a.data) || (b.criado_em || '').localeCompare(a.criado_em || ''));
 }
 function renderList() {
@@ -595,7 +691,7 @@ async function importSaldo(file) {
       const filial = String(col(r, 'B2FILIAL') ?? '').trim(), arm = normArm(col(r, 'B2LOCAL'));
       if (!arm) continue; lidas++;
       if (fil.length && !fil.includes(filial)) continue; if (arms.length && !arms.includes(arm)) continue;
-      const key = `${filial}|${cod}|${arm}`, q = Number(col(r, 'B2QATU')) || 0, v = Number(col(r, 'B2VATU1')) || 0, cm = Number(col(r, 'B2CM1')) || 0;
+      const key = `${filial}|${cod}|${arm}`, q = Number(col(r, 'B2QATU')) || 0, cm = Number(col(r, 'B2CM1')) || 0, v = Number(col(r, 'B2VATU1')) || (q > 0 ? q * cm : 0);
       const x = m.get(key) || { key, filial, cod, descricao: String(col(r, 'B1DESC') ?? '').trim(), armazem: arm, arm_desc: String(col(r, 'NNRDESCRI') ?? '').trim(), tipo: String(col(r, 'B1TIPO') ?? ''), grupo: String(col(r, 'B1GRUPO') ?? ''), qtd: 0, valor: 0, cm };
       x.qtd = round(x.qtd + q); x.valor = round(x.valor + v, 4); m.set(key, x);
     }
@@ -696,6 +792,7 @@ function bind() {
   $('#dPeriodo').onchange = e => { e.target.dataset.touched = 1; renderDash(); }; $('#dArm').onchange = renderDash;
   $('#dashBody').addEventListener('click', e => {
     const t = e.target.closest('[data-top]'); if (t) { topMode = t.dataset.top; return renderDash(); }
+    const k = e.target.closest('[data-kpi]'); if (k && !e.target.closest('[data-recount]')) return openDrill(k.dataset.kpi);
     const r = e.target.closest('[data-recount]'); if (r) goAdd(r.dataset.recount);
   });
   ['fBusca', 'fArm', 'fConf', 'fStatus', 'fSit', 'fMes'].forEach(id => $('#' + id).addEventListener('input', () => { S.listLimit = 200; renderList(); }));
@@ -734,7 +831,7 @@ async function start() {
 }
 
 async function boot() {
-  buildEditDialog(); bind();
+  buildEditDialog(); buildDrillDialog(); bind();
   if (!ONLINE) return start();
   sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
   const showLogin = () => { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); };
