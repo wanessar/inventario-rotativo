@@ -594,7 +594,11 @@ async function boot() {
   $('#loginForm').onsubmit = async e => {
     e.preventDefault(); $('#loginErr').textContent = '';
     const { data, error } = await sb.auth.signInWithPassword({ email: $('#loginEmail').value.trim(), password: $('#loginPass').value });
-    if (error) return $('#loginErr').textContent = 'E-mail ou senha inválidos.';
+    if (error) { const m = String(error.message || ''); return $('#loginErr').textContent =
+        /invalid login/i.test(m) ? 'E-mail ou senha inválidos — ou o usuário ainda não foi criado em Authentication → Users no Supabase.'
+        : /not confirmed/i.test(m) ? 'Usuário não confirmado: no Supabase, abra o usuário e confirme o e-mail (ou recrie marcando Auto Confirm).'
+        : /api key|apikey|jwt/i.test(m) ? 'Chave do Supabase inválida no config.js: ' + m
+        : 'Erro: ' + m; }
     S.user = data.user.email; start();
   };
   $('#logout').onclick = async e => { e.preventDefault(); await sb.auth.signOut(); location.reload(); };
