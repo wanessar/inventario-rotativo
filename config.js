@@ -12,6 +12,6 @@
    (RLS) do supabase-setup.sql, que exigem login.
 ------------------------------------------------------------------- */
 window.APP_CONFIG = {
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: ""
+  SUPABASE_URL: "https://ygpihyffrlmnelzqxkht.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_cole_a_chave_inteira_aqui"
 };
