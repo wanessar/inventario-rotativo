@@ -39,6 +39,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="dash" role="tab">Dashboard</button>
       <button class="tab" data-tab="list" role="tab">Contagens <span class="count" id="cntList">0</span></button>
+      <button class="tab" data-tab="hist" role="tab">Histórico <span class="count gray" id="cntHist">0</span></button>
       <button class="tab" data-tab="add" role="tab">Lançar contagem</button>
     </nav>
   </header>
@@ -59,7 +60,7 @@
     <!-- ================= 2. CONTAGENS ================= -->
     <section id="view-list" class="view hidden">
       <div class="bar">
-        <h2>Contagens listadas</h2>
+        <div><h2>Contagens em andamento</h2><p class="sub">Corretas vão direto para o <b>Histórico</b>. Divergentes e pendentes ficam aqui até você clicar em <b>Encerrar</b>.</p></div>
         <div class="filters">
           <input type="search" id="fBusca" placeholder="Buscar código ou descrição…">
           <select id="fArm"></select>
@@ -72,13 +73,14 @@
           </select>
           <input type="month" id="fMes" title="Mês da contagem">
           <button class="btn" id="btnExport">⬇ Exportar Excel</button>
+          <button class="btn primary hidden" id="btnFinishSel">✔ Encerrar selecionadas</button>
         </div>
       </div>
       <div class="sumline" id="listSum"></div>
       <div class="tablewrap">
         <table class="grid" id="tbl">
           <thead><tr>
-            <th></th><th>Código</th><th>Descrição</th><th>Data</th><th>Conferente</th><th>Arm.</th>
+            <th class="chk"><input type="checkbox" id="selAll" title="Selecionar todas as linhas exibidas"></th><th>Código</th><th>Descrição</th><th>Data</th><th>Conferente</th><th>Arm.</th>
             <th class="n">1ª</th><th class="n">2ª</th><th class="n">3ª</th><th class="n">Considerada</th>
             <th class="n" title="Saldo congelado no momento da contagem">Saldo (congelado)</th><th class="n">Diferença</th>
             <th>Status</th><th class="n" title="Saldo atual na planilha do Protheus">Saldo Protheus hoje</th><th>Justificativa</th><th></th>
@@ -88,6 +90,31 @@
         <div id="listEmpty" class="empty hidden"><img src="coruja.png" alt=""><p>Nenhuma contagem encontrada com esses filtros.</p></div>
       </div>
       <div class="more"><button class="btn hidden" id="btnMore">Mostrar mais</button></div>
+    </section>
+
+    <section id="view-hist" class="view hidden">
+      <div class="bar">
+        <div><h2>Histórico</h2><p class="sub">Contagens encerradas: as corretas entram automaticamente; as demais, quando você clica em <b>Encerrar</b>.</p></div>
+        <div class="filters">
+          <input type="search" id="hBusca" placeholder="Buscar código ou descrição…">
+          <select id="hArm"></select>
+          <select id="hConf"></select>
+          <select id="hStatus">
+            <option value="">Status saldo</option><option value="DIVERGENTE">DIVERGENTES (faltando + sobrando)</option><option>CORRETO</option><option>FALTANDO</option><option>SOBRANDO</option>
+          </select>
+          <input type="month" id="hMes" title="Mês da contagem">
+          <button class="btn" id="hExport">⬇ Exportar Excel</button>
+        </div>
+      </div>
+      <div class="sumline" id="hSum"></div>
+      <div class="tablewrap">
+        <table class="grid" id="hTbl">
+          <thead><tr><th></th><th>Código</th><th>Descrição</th><th>Data</th><th>Conferente</th><th>Arm.</th><th class="n">1ª</th><th class="n">2ª</th><th class="n">3ª</th><th class="n">Considerada</th><th class="n" title="Saldo congelado no momento da contagem">Saldo (congelado)</th><th class="n">Diferença</th><th>Status</th><th>Encerrada em</th><th>Justificativa</th><th></th></tr></thead>
+          <tbody id="hBody"></tbody>
+        </table>
+        <div id="hEmpty" class="empty hidden"><img src="coruja.png" alt=""><p>Nada no histórico com esses filtros.</p></div>
+      </div>
+      <div class="more"><button class="btn hidden" id="hMore">Mostrar mais</button></div>
     </section>
 
     <!-- ================= 3. LANÇAR ================= -->

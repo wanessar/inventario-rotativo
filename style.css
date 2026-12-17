@@ -230,3 +230,12 @@ dialog.wide{width:min(1150px,96vw)}
 dialog.wide .tablewrap{max-height:58vh;box-shadow:none;border:1.5px solid var(--line)}
 .dlg-body .more{margin:10px 0 14px}
 @media(max-width:820px){.donut{width:130px;height:130px}.lg{min-width:100%}}
+
+.banner{margin-bottom:14px;line-height:1.5}
+
+/* ---------- encerradas / histórico ---------- */
+.bar .sub{margin:2px 0 0;font-size:13px;color:var(--muted)} .bar h2+.sub{max-width:640px}
+.tab .count.gray{background:#3d63a0;color:#fff}
+.grid th.chk,.grid td.chk{width:62px;white-space:nowrap}
+.grid td.chk input,.grid th.chk input{width:16px;height:16px;accent-color:var(--navy);vertical-align:middle;margin-right:4px;cursor:pointer}
+.grid tr.sel td{background:#fff9e8}
