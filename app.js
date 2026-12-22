@@ -153,6 +153,7 @@ function renderAll(full = true) {
   if (full) { fillFilters(); fillConferentes(); }
   renderDash(); renderList('list'); renderList('hist');
   if (!$('#view-add').classList.contains('hidden') || full) updateItemBox();
+  updateBackupUI();
 }
 
 function fillFilters() {
@@ -814,10 +815,50 @@ function exportXlsx(kind = 'list') {
   XLSX.writeFile(wb, `${kind === 'hist' ? 'Historico' : 'Contagens'}_Inventario_Rotativo_${todayISO()}.xlsx`);
 }
 
+
+/* ---------- BACKUP / RESTAURAR ---------- */
+const dayISO = iso => { const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const SALDO_FIELDS = ['key', 'filial', 'cod', 'descricao', 'armazem', 'arm_desc', 'tipo', 'grupo', 'qtd', 'valor', 'custo'];
+function updateBackupUI() {
+  const lb = lsGet('inv_last_backup', null);
+  $('#bkLast').textContent = lb ? `Último backup neste computador: ${fmtDT(lb.at)} (${nf0.format(lb.contagens)} contagens)` : 'Nenhum backup feito neste computador ainda.';
+  let later = false; try { later = sessionStorage.getItem('inv_bk_later') === '1'; } catch { }
+  const need = S.contagens.length > 0 && (!lb || dayISO(lb.at) !== todayISO()) && !later;
+  $('#bkBanner').classList.toggle('hidden', !need);
+  $('#bkText').textContent = lb ? `💾 Seu último backup foi em ${fmtDT(lb.at)}. Faça o backup de hoje para não perder dados.` : '💾 Você ainda não fez nenhum backup. Baixe agora para garantir seus dados.';
+}
+async function downloadBackup() {
+  try {
+    const d = await DB.load();
+    const b = { app: 'inventario-rotativo', versao: 1, gerado_em: new Date().toISOString(), gerado_por: S.user || 'modo local', saldo: d.saldo, contagens: d.contagens, config: d.config || S.config };
+    const blob = new Blob([JSON.stringify(b)], { type: 'application/json' }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `Backup_Inventario_Rotativo_${todayISO()}.json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    lsSet('inv_last_backup', { at: b.gerado_em, contagens: b.contagens.length }); updateBackupUI();
+    toast(`Backup baixado: ${nf0.format(b.contagens.length)} contagens e ${nf0.format(b.saldo.length)} itens de saldo`);
+  } catch (e) { alert('Não consegui gerar o backup: ' + (e.message || e)); }
+}
+async function restoreBackup(file) {
+  const out = $('#bkMsg'); setMsg(out, 'Lendo backup…', 'info');
+  try {
+    const b = JSON.parse(await file.text());
+    if (b.app !== 'inventario-rotativo' || !Array.isArray(b.contagens)) throw new Error('Arquivo inválido: não é um backup do Inventário Rotativo.');
+    const cs = b.contagens.map(c => ({ ...c, id: c.id || uuid() })), have = new Set(S.contagens.map(c => c.id)), novas = cs.filter(c => !have.has(c.id)).length;
+    const sal = Array.isArray(b.saldo) ? b.saldo : [];
+    if (!confirm(`Restaurar o backup de ${fmtDT(b.gerado_em)}?\n\n• ${nf0.format(cs.length)} contagens (${nf0.format(novas)} novas; ${nf0.format(cs.length - novas)} já existem e serão atualizadas com a versão do backup)\n• ${nf0.format(sal.length)} itens de saldo\n\nContagens que existem hoje e não estão no backup NÃO são apagadas.`)) return setMsg(out, 'Restauração cancelada.', 'warn');
+    setMsg(out, 'Restaurando…', 'info');
+    await DB.saveContagens(cs);
+    let saldoOk = false;
+    if (sal.length && confirm(`Restaurar também o saldo do Protheus do backup (${nf0.format(sal.length)} itens)?\n\nIsso SUBSTITUI o saldo atual. (Cancelar mantém o saldo atual.)`)) { await DB.replaceSaldo(sal.map(r => Object.fromEntries(SALDO_FIELDS.map(k => [k, r[k] ?? (k === 'qtd' || k === 'valor' || k === 'custo' ? 0 : '')])))); saldoOk = true; }
+    const bc = b.config || {}; S.config = { ...S.config, ...bc, conferentes: [...new Set([...(S.config.conferentes || []), ...(bc.conferentes || [])])] };
+    await DB.saveConfig(S.config); await loadAll();
+    setMsg(out, `✔ Backup restaurado: ${nf0.format(cs.length)} contagens${saldoOk ? ' e o saldo do Protheus' : ''}.`, 'ok');
+  } catch (e) { console.error(e); setMsg(out, '✖ ' + (e.message || e), 'bad'); }
+}
+
 /* ---------- configurações ---------- */
 function openSettings() {
   $('#cFiliais').value = S.config.filiais.join(', '); $('#cArms').value = S.config.armazens.join(', '); $('#cConf').value = S.config.conferentes.join('\n');
-  ['#impSaldoMsg', '#impHistMsg'].forEach(s => $(s).classList.add('hidden')); $('#fileSaldo').value = ''; $('#fileHist').value = '';
+  ['#impSaldoMsg', '#impHistMsg'].forEach(s => $(s).classList.add('hidden')); $('#fileSaldo').value = ''; $('#fileHist').value = ''; $('#fileBackup').value = ''; $('#bkMsg').classList.add('hidden'); updateBackupUI();
   $('#dlgSet').showModal();
 }
 async function saveSettings() {
@@ -842,6 +883,9 @@ function bind() {
   $('#btnSettings').onclick = openSettings;
   $('#dlgSet').addEventListener('click', e => { if (e.target.closest('[data-close]')) $('#dlgSet').close(); });
   $('#btnSaveSet').onclick = saveSettings;
+  $('#btnBackup').onclick = downloadBackup; $('#bkNow').onclick = downloadBackup;
+  $('#bkLater').onclick = () => { try { sessionStorage.setItem('inv_bk_later', '1'); } catch { } updateBackupUI(); };
+  $('#fileBackup').onchange = e => e.target.files[0] && restoreBackup(e.target.files[0]);
   $('#fileSaldo').onchange = e => e.target.files[0] && importSaldo(e.target.files[0]);
   $('#fileHist').onchange = e => e.target.files[0] && importHist(e.target.files[0]);
   $('#btnWipe').onclick = async () => {

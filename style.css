@@ -239,3 +239,6 @@ dialog.wide .tablewrap{max-height:58vh;box-shadow:none;border:1.5px solid var(--
 .grid th.chk,.grid td.chk{width:62px;white-space:nowrap}
 .grid td.chk input,.grid th.chk input{width:16px;height:16px;accent-color:var(--navy);vertical-align:middle;margin-right:4px;cursor:pointer}
 .grid tr.sel td{background:#fff9e8}
+
+/* ---------- backup ---------- */
+.bk-banner{background:var(--yellow-l);border-bottom:2px solid var(--yellow);padding:8px 20px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;font-weight:700;color:#6b4a00;font-size:14px}

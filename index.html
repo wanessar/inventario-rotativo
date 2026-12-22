@@ -44,6 +44,8 @@
     </nav>
   </header>
 
+  <div id="bkBanner" class="bk-banner hidden"><span id="bkText"></span><button type="button" class="btn sm primary" id="bkNow">💾 Baixar backup agora</button><button type="button" class="btn sm ghost" id="bkLater">Lembrar depois</button></div>
+
   <main>
     <!-- ================= 1. DASHBOARD ================= -->
     <section id="view-dash" class="view">
@@ -186,6 +188,14 @@
 <dialog id="dlgSet">
   <div class="dlg-head"><h3>Configurações</h3><button class="btn ghost icon" data-close>✕</button></div>
   <div class="dlg-body">
+
+    <section>
+      <h4>💾 Backup dos dados</h4>
+      <p class="muted">Baixe um arquivo com <b>todas as contagens, o saldo e as configurações</b>. Faça isso <b>todo dia</b> e guarde numa pasta segura (OneDrive, por exemplo). Se um dia precisar começar do zero, é só restaurar o arquivo.</p>
+      <p><button type="button" class="btn primary" id="btnBackup">⬇ Baixar backup agora</button> <small id="bkLast"></small></p>
+      <label>Restaurar a partir de um backup (.json)<input type="file" id="fileBackup" accept=".json,application/json"></label>
+      <div id="bkMsg" class="msg hidden"></div>
+    </section>
 
     <section>
       <h4>1 · Atualizar saldo (Consulta Saldo Estoque do Protheus)</h4>
